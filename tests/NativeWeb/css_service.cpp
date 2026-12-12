@@ -1078,6 +1078,50 @@ int main(int argc,char** argv) {
     styled_document.layout(500,200);
     if(std::abs(view.layout.width-300)>.1f || std::abs(child_a.layout.width-150)>.1f ||
        std::abs(child_b.layout.width-150)>.1f) return 121;
+    {
+        using namespace webscene_native;
+        native_document mixed;
+        auto& card=mixed.create_element("div");
+        mixed.append_child(mixed.body(),card);
+        auto& title=mixed.create_element("div");
+        title.style.height={20,length_unit::pixels};
+        mixed.append_child(card,title);
+        auto& count=mixed.create_element("strong");
+        auto& trend=mixed.create_element("small");
+        for(auto* item:{&count,&trend}) {
+            item->style.display=display_mode::inline_flow;
+            auto& text=mixed.create_node(dom_node_kind::text,"#text");
+            text.text_content="42";
+            text.style.display=display_mode::inline_flow;
+            mixed.append_child(*item,text);
+            mixed.append_child(card,*item);
+        }
+        trend.style.margin_left={10,length_unit::pixels};
+        mixed.layout(500,200);
+        if(count.parent!=&card || trend.parent!=&card || card.children.size()!=3 ||
+            std::abs(count.layout.y-trend.layout.y)>.1f ||
+            std::abs(trend.layout.x-count.layout.x-count.layout.width-10)>.1f ||
+            count.layout.y<title.layout.y+19.9f) return 228;
+
+        native_document flex;
+        auto& filters=flex.create_element("div");
+        filters.style.display=display_mode::flex;
+        filters.style.flex_wrap=true;
+        filters.style.justify_content=justify_mode::space_between;
+        filters.style.align_items=align_mode::center;
+        filters.style.width={300,length_unit::pixels};
+        flex.append_child(flex.body(),filters);
+        for(int i=0;i<3;i++) {
+            auto& item=flex.create_element("div");
+            item.style.width={i==0 ? 300.f : 100.f,length_unit::pixels};
+            item.style.height={i==1 ? 20.f : 40.f,length_unit::pixels};
+            flex.append_child(filters,item);
+        }
+        flex.layout(500,200);
+        const auto& left=filters.children[1]->layout;
+        const auto& right=filters.children[2]->layout;
+        if(std::abs(right.x-left.x-200)>.1f || std::abs(left.y-right.y-10)>.1f) return 229;
+    }
     std::unordered_map<std::string,std::string> variable_root;
     {
         auto& paragraph=styled_document.create_element("p");

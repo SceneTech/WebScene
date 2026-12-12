@@ -122,6 +122,17 @@ void apply_matched_declarations(dom_node& node,const cascaded_rule_order& order,
             apply({name, value, true}, true);
             node.style.inline_property_mask = retained_inline_mask;
         });
+        // The native checkbox and radio widgets have no author-sizable
+        // padding or border. Broad input rules must not enlarge the glyph.
+        if (node.tag == "input") {
+            const auto type = node.attributes.find("type");
+            if (type != node.attributes.end() && (type->second == "checkbox" || type->second == "radio")) {
+                auto& style = node.style;
+                style.padding_left = style.padding_right = style.padding_top = style.padding_bottom = {};
+                style.border_left_width = style.border_right_width = {};
+                style.border_top_width = style.border_bottom_width = {};
+            }
+        }
 }
 
 template<typename Apply>

@@ -270,7 +270,21 @@ fn dom(
                 }
             }
             6 if foreground => {
-                svg.draw(canvas, scene.string(c.flags), rect(c), c.stroke_width)?;
+                if let Some(crate::scene::Resource::Raster(image)) =
+                    scene.strings.get(c.flags as usize)
+                {
+                    // The native layout engine supplies the object-fit destination
+                    // and the rounded content box clip preceding this command.
+                    canvas.draw_image_rect_with_sampling_options(
+                        image,
+                        None,
+                        rect(c),
+                        skia_safe::FilterMode::Linear,
+                        &Paint::default(),
+                    );
+                } else {
+                    svg.draw(canvas, scene.string(c.flags), rect(c), c.stroke_width)?;
+                }
             }
             21 | 22 if (c.kind == 22) == foreground => {
                 let resource = scene.string(c.flags);
@@ -1104,7 +1118,7 @@ mod tests {
     #[test]
     fn transparent_background_and_layered_gradients() {
         let mut s = scene(1, 0, 3);
-        s.strings.push("webscene-bg-v2\tlinear-gradient(to bottom right, transparent, transparent),radial-gradient(circle at 25% 25%, red, transparent 50%),linear-gradient(blue,blue)\trepeat\t0% 0%\tauto".into());
+        s.strings.push(crate::scene::Resource::Text("webscene-bg-v2\tlinear-gradient(to bottom right, transparent, transparent),radial-gradient(circle at 25% 25%, red, transparent 50%),linear-gradient(blue,blue)\trepeat\t0% 0%\tauto".into()));
         s.commands.push(Command {
             kind: 21,
             width: 40.,
@@ -1169,6 +1183,65 @@ mod tests {
         renderer.frame.draw(s.canvas());
         s.peek_pixels().unwrap().get_color((x, y))
     }
+    #[test]
+    fn raster_scene_resources_survive_the_lease_and_respect_the_clip() {
+        let mut source = skia_safe::surfaces::raster_n32_premul((4, 2)).unwrap();
+        source.canvas().clear(Color::RED);
+        let png = source
+            .image_snapshot()
+            .encode(None, skia_safe::EncodedImageFormat::PNG, None)
+            .unwrap();
+        let mut bytes = b"webscene-raster-v1\t".to_vec();
+        bytes.extend_from_slice(png.as_bytes());
+        let mut entry = ffi::webscene_scene_string {
+            byte_offset: 0,
+            byte_length: bytes.len() as u32,
+        };
+        let commands = [
+            Command {
+                kind: 12,
+                x: 10.,
+                y: 5.,
+                width: 20.,
+                height: 20.,
+                ..Default::default()
+            },
+            Command {
+                kind: 6,
+                width: 40.,
+                height: 30.,
+                ..Default::default()
+            },
+            Command {
+                kind: 13,
+                ..Default::default()
+            },
+        ];
+        let mut view = ffi::webscene_scene_view {
+            abi_version: 2,
+            struct_size: size_of::<ffi::webscene_scene_view>() as u32,
+            header: ffi::webscene_scene_header {
+                command_count: 3,
+                ..scene(1, 0, 3).header
+            },
+            commands: commands.as_ptr(),
+            strings: &entry,
+            string_count: 1,
+            string_bytes: bytes.as_ptr().cast(),
+            string_byte_count: entry.byte_length,
+            ..Default::default()
+        };
+        let owned = unsafe { Scene::copy(&view) }.unwrap();
+        entry.byte_length = 20;
+        view.strings = &entry;
+        assert!(unsafe { Scene::copy(&view) }.is_err());
+        drop(bytes);
+        let mut renderer = Renderer::default();
+        renderer.apply(&owned).unwrap();
+        assert_eq!(pixel(&renderer, 15, 12), Color::RED);
+        assert_eq!(pixel(&renderer, 5, 12), Color::TRANSPARENT);
+    }
+
     #[test]
     fn svg_half_pixel_edge_preserves_coverage() {
         let mut surface = skia_safe::surfaces::raster_n32_premul((4, 4)).unwrap();

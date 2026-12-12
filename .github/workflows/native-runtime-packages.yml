@@ -8,6 +8,11 @@ on:
         required: true
         default: false
         type: boolean
+      check_frames:
+        description: Test FerroUI frame playback on desktop packages (non-publishing builds only)
+        required: false
+        default: false
+        type: boolean
   push:
     branches:
     - main
@@ -558,6 +563,79 @@ jobs:
         name: native-${{ matrix.rid }}-${{ needs.metadata.outputs.package-version }}
         path: artifacts/nuget-packages/*.nupkg
         if-no-files-found: error
+
+  ferroui-frames:
+    name: Test frame playback on ${{ matrix.rid }}
+    if: github.event_name == 'workflow_dispatch' && inputs.check_frames && needs.metadata.outputs.publish == 'false'
+    needs: [metadata, native]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            rid: linux-x64
+          - os: macos-15
+            rid: osx-arm64
+          - os: windows-2022
+            rid: win-x64
+    defaults:
+      run:
+        working-directory: src/WebScene.Backend.FerroUI
+        shell: bash
+    env:
+      RID: ${{ matrix.rid }}
+      PACKAGE_VERSION: ${{ needs.metadata.outputs.package-version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux presenter dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev libfontconfig1-dev libfreetype-dev \
+            libx11-dev libxrandr-dev libxi-dev libxkbcommon-dev libgl1-mesa-dev fonts-dejavu-core
+      - name: Install Ninja
+        run: python -m pip install ninja
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-${{ matrix.rid }}-${{ needs.metadata.outputs.package-version }}
+          path: src/WebScene.Backend.FerroUI/target/candidate
+      - name: Verify the native package built in this run
+        run: |
+          python -B tool/test_fetch_runtime.py
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          (package,) = Path("target/candidate").glob("*.nupkg")
+          library = subprocess.check_output([
+              sys.executable, "tool/fetch_runtime.py", "--package", str(package),
+              "--rid", os.environ["RID"], "--version", os.environ["PACKAGE_VERSION"]
+          ], text=True).strip()
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"WEBSCENE_NATIVE_ENGINE_LIBRARY={library}\n")
+          PY
+      - name: Test the actual native engine and FerroUI presenter
+        run: |
+          cargo test --locked --all-targets -- --include-ignored --test-threads=1
+          cargo build --locked --example stream
+          python tool/check_stream.py
+          python tool/check_lifetime.py
+      - name: Save captures and runtime identity
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frame-check-${{ matrix.rid }}-${{ github.run_attempt }}
+          path: |
+            src/WebScene.Backend.FerroUI/target/frame-check/*.png
+            src/WebScene.Backend.FerroUI/target/runtime/build/**/webscene-native-runtime.json
+          if-no-files-found: warn
 
   required-evidence:
     name: Verify cross-RID required evidence

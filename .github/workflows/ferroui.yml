@@ -18,39 +18,67 @@ permissions:
   contents: read
 
 jobs:
-  macos:
-    runs-on: macos-latest
-    timeout-minutes: 40
+  presenter:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            os: macos-15
+          - platform: linux
+            os: ubuntu-24.04
+          - platform: windows
+            os: windows-2022
+    timeout-minutes: 60
     defaults:
       run:
+        shell: bash
         working-directory: src/WebScene.Backend.FerroUI
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Install Skia build prerequisites
-        run: brew install ninja
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
+      - name: Install Linux presenter dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev libfontconfig1-dev libfreetype-dev \
+            libx11-dev libxrandr-dev libxi-dev libxkbcommon-dev libgl1-mesa-dev fonts-dejavu-core
+      - name: Install Ninja
+        run: python -m pip install ninja
       - name: Formatting
+        if: runner.os == 'macOS'
         run: cargo fmt --check
       - name: Build and unit tests
         run: cargo test --locked --all-targets
       - name: Public API documentation
+        if: runner.os == 'macOS'
         run: cargo test --locked --doc
       - name: Verify Cargo package
+        if: runner.os == 'macOS'
         run: cargo package --locked
       - name: Lints
+        if: runner.os == 'macOS'
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test package verification
+        run: python -B tool/test_fetch_runtime.py
       - name: Fetch the released native runtime
         run: |
-          python3 tool/fetch_runtime.py > runtime-path.txt
-          python3 - <<'PY'
+          python tool/fetch_runtime.py > runtime-path.txt
+          python - <<'PY'
           import os
           from pathlib import Path
           with open(os.environ['GITHUB_ENV'], 'a') as env:
               env.write('WEBSCENE_NATIVE_ENGINE_LIBRARY=' + Path('runtime-path.txt').read_text().strip() + '\n')
           PY
       - name: Native runtime and FerroUI headless integration
-        run: cargo test --locked --lib --tests -- --include-ignored --test-threads=1
+        run: |
+          cargo test --locked --all-targets -- --include-ignored --test-threads=1
+          cargo build --locked --example stream
+          python tool/check_lifetime.py

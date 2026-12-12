@@ -1,5 +1,31 @@
 use crate::{ffi, Error};
 
+// The scene string table also carries byte-exact raster resources. Never
+// interpret compressed image data as UTF-8 or retain native lease pointers.
+#[derive(Clone)]
+pub(crate) enum Resource {
+    Text(String),
+    Raster(skia_safe::Image),
+}
+
+impl Resource {
+    fn copy(bytes: &[u8]) -> Result<Self, Error> {
+        if let Some(data) = bytes.strip_prefix(b"webscene-raster-v1\t") {
+            if data.len() > 16 * 1024 * 1024 {
+                return Err(Error("Encoded image exceeds 16 MiB".into()));
+            }
+            let image = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(data))
+                .ok_or_else(|| Error("Invalid encoded scene image".into()))?;
+            if i64::from(image.width()) * i64::from(image.height()) > 16 * 1024 * 1024 {
+                return Err(Error("Scene image exceeds 16 megapixels".into()));
+            }
+            return Ok(Self::Raster(image));
+        }
+        let text = std::str::from_utf8(bytes).map_err(|e| Error(e.to_string()))?;
+        Ok(Self::Text(text.to_owned()))
+    }
+}
+
 /// Owned immutable scene data. Native leases are released after applying a revision.
 #[derive(Clone)]
 pub struct Scene {
@@ -7,7 +33,7 @@ pub struct Scene {
     pub(crate) commands: Vec<ffi::webscene_scene_command>,
     pub(crate) layers: Vec<ffi::webscene_canvas_layer>,
     pub(crate) canvas: Vec<ffi::webscene_canvas_command>,
-    pub(crate) strings: Vec<String>,
+    pub(crate) strings: Vec<Resource>,
 }
 impl Scene {
     pub fn revision(&self) -> u64 {
@@ -20,10 +46,10 @@ impl Scene {
         (self.header.viewport_width, self.header.viewport_height)
     }
     pub(crate) fn string(&self, index: u32) -> &str {
-        self.strings
-            .get(index as usize)
-            .map(String::as_str)
-            .unwrap_or("")
+        match self.strings.get(index as usize) {
+            Some(Resource::Text(text)) => text,
+            _ => "",
+        }
     }
     pub(crate) fn layer_string(&self, layer: &ffi::webscene_canvas_layer, index: u32) -> &str {
         if index >= layer.string_count {
@@ -59,7 +85,7 @@ impl Scene {
                 let bytes = bytes
                     .get(start..end)
                     .ok_or_else(|| Error("Invalid scene string range".into()))?;
-                String::from_utf8(bytes.to_vec()).map_err(|e| Error(e.to_string()))
+                Resource::copy(bytes)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let layers = slice(view.canvas_layers, view.header.canvas_layer_count)?.to_vec();

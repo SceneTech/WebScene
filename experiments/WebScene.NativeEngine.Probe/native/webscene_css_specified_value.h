@@ -488,7 +488,7 @@ inline css_background_image_value specified_background_image(std::string_view in
     result.serialization = specified_trim(input);
     const auto lower = specified_ascii_lower(result.serialization);
     if (lower.empty() || lower == "none") return result;
-    if (lower.starts_with("linear-gradient(") || lower.starts_with("radial-gradient(")) {
+    if (lower.starts_with("linear-gradient(") || lower.starts_with("radial-gradient(") || lower.starts_with("conic-gradient(")) {
         result.kind = css_background_image_kind::gradient;
         return result;
     }

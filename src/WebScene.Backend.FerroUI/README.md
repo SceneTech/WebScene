@@ -87,8 +87,13 @@ color scheme. `execute_script` queues work asynchronously; applications that nee
 to sequence native input after a script should wait for an application-level
 acknowledgement.
 
-`close()` stops the timer and synchronously destroys the engine. Detaching hides
-the engine and stops its timer; reattaching resumes it. Dropping a view also stops
+`close()` stops the timer and synchronously destroys the engine. By default, detaching
+pauses the engine and reattaching resumes the same document. For transient
+previews call `view.set_close_when_hidden(true)`. Detaching then closes the
+engine immediately. Effective invisibility closes it on the next timer tick.
+After either event, `is_open()` is false. Use `open` and `load_url` to play again.
+If panning clips the entire control without changing its visibility, the
+canvas owner must call `close()` when the intersection becomes empty. Dropping a view also stops
 its timer. The loaded native module stays resident because V8 owns process-wide
 state. A process can use multiple engines from one native library, but cannot
 switch between runtime builds.
@@ -131,7 +136,7 @@ switch between runtime builds.
 
 This is not feature parity with `WebScene.Sdk.Avalonia`. Packaged Component Profile
 validation/lifecycle, typed interop and Inspector/CDP wrappers, web-font
-registration, full IME composition, accessibility tree projection, host-service
+discovery from remote stylesheets, full IME composition, accessibility tree projection, host-service
 implementations, and GPU texture import/Canvas checkpoint transfer remain outside
 this crate. It requires the **Skia** FerroUI backend. Complex CSS background
 repeat/position/size combinations and full SVG/CSS fidelity are not certified.
@@ -149,6 +154,36 @@ The WebScene NuGet package supplies the native engine binaries. Ship the matchin
 1.0.37 runtime files with your application and pass their native library path
 through `RuntimeOptions`.
 
+### Test a candidate package before publishing
+
+From the repository checkout, use a trusted native package built from this
+commit. The local package flag requires an expected version. The loader
+checks the target, release configuration, ABI and four payload hashes before
+writing files. It separates build outputs by manifest digest so a candidate
+cannot replace the pinned release of the same version. The hashes verify
+consistency with the manifest, not the identity of the package publisher.
+
+```sh
+export WEBSCENE_NATIVE_ENGINE_LIBRARY="$(python3 tool/fetch_runtime.py \
+  --package "$NUPKG" --version "$PACKAGE_VERSION")"
+cargo test --locked --all-targets -- --include-ignored --test-threads=1
+cargo build --locked --example stream
+python3 tool/check_stream.py
+```
+
+The check drives an actual renderer process through a responsive grid,
+a checked filter, a modal confirmation, a changed count and a reset. It
+measures the grid bounds and checkbox pixels, compares the reset pixels
+and checks clean exit. It writes five PNGs to `target/frame-check`. This
+check specifically needs the new native fixes. A 1.0.37 library can pass
+the base integration tests and fail this check.
+
+The **NuGet packages** workflow offers `check_frames` for manual branch builds
+with publishing disabled. It consumes the native artifacts from that run on
+Linux x64, Windows x64 and macOS arm64, then saves the runtime manifests
+and playback screenshots. The optional job exercises the standalone presenter
+and helper. Desktop application embedding requires separate testing.
+
 ## Validation
 
 ```sh
@@ -159,15 +194,109 @@ cargo package --locked
 
 # Explicitly runs real-engine and FerroUI headless integration tests.
 export WEBSCENE_NATIVE_ENGINE_LIBRARY=/absolute/path/to/native/library
-cargo test --locked --lib --tests -- --include-ignored --test-threads=1
+cargo test --locked --all-targets -- --include-ignored --test-threads=1
+cargo build --locked --example stream
+python3 tool/check_lifetime.py
 
 # Optional PNG output from the native renderer and actual FerroUI control tests:
 export WEBSCENE_SCREENSHOT=/tmp/webscene-scene.png
 export WEBSCENE_CONTROL_SCREENSHOT=/tmp/webscene-control.png
 ```
 
+The FerroUI presenter workflow runs the native tests and lifetime check on
+Linux x64, Windows x64 and macOS arm64 with the pinned release. The lifetime
+check starts two real stream processes. One must still accept edits after
+17 idle seconds, reset the original pixels and exit cleanly when its input
+closes. The other must exit with status 124 when its JavaScript worker stalls.
+The optional package workflow repeats this check with freshly built libraries.
+
 The default suite needs no WebScene native library. Integration tests are marked
 ignored so CI and consumers must deliberately provide a runtime. They exercise
 real V8 document execution, rendering, input dispatch, resize, reload, and control
 attach/detach/teardown. The library can also be driven without FerroUI through
 `Engine`, for custom presentation or offscreen rendering.
+
+## Compare reviewed HTML fixtures
+
+Use trusted local test data only. The native engine executes JavaScript and
+the examples deliberately restrict resource loading to one in-memory document.
+Both examples display ordinary HTML after the window load event. A component
+that needs more time can set `window.__webSceneComponentReady = false` during
+startup and change it to `true` when ready. Each reset applies the same rule.
+
+```sh
+export WEBSCENE_NATIVE_ENGINE_LIBRARY="$(python3 tool/fetch_runtime.py)"
+cargo build --locked --example compare --example stream
+cargo test --locked -- --include-ignored
+target/debug/examples/compare /path/to/solstice.html /tmp/captures
+target/debug/examples/compare /path/to/relay.html /tmp/relay 979 144 1080 720
+```
+
+The optional arguments are the click coordinates followed by viewport width
+and height, in CSS pixels. Defaults preserve the Solstice probe. The PNG names
+`webscene-week.png` and `webscene-month.png` denote the initial and clicked
+states. Console measurements report the actual `data-view` or `data-period`
+and the rectangles of tagged regions. The presenter supports stacked linear
+gradients, diagonal directions, angle units, implicit stops, pixel stops and
+circular gradients with a percentage center when supplied as a scene layer.
+Support also depends on which CSS the installed native runtime publishes.
+
+## Private document fonts
+
+Register trusted font bytes with `FontSet::register(family, weight, bytes)` and
+assign the set to `RuntimeOptions::fonts` before creating an engine. The same
+private faces are available to worker measurements, DOM text and canvas text
+without installing them globally. The examples below read top-level
+`@font-face` rules from inline styles with base64 `data:font/` sources.
+They support normal faces with a single weight. They do not download fonts,
+process conditional font rules or update the collection after navigation.
+Format support depends on Skia on the target platform. WOFF2 was exercised on Linux x64.
+
+## Drive a local frame from a desktop host
+
+The `stream` example owns the native engine in a child process. This lets a
+desktop host consume the rendered frames without linking two versions of
+FerroUI and Skia. It is a trusted developer tool with a script command.
+Do not expose its input as a service or use it for unreviewed content.
+
+Send one JSON object per line on stdin. The first object contains integer
+`width` and `height` and a string `html` (maximum 1 MiB). Subsequent messages
+use one of the following formats. The opening JSON line is limited to 6 MiB
+plus 4 KiB to allow for escaping. Each subsequent line is limited to 64 KiB.
+These wire limits include the line ending. An oversized or malformed message
+closes the input queue. At most 64 commands wait in the queue.
+
+```json
+{"pointer":[2,1,979,144,0,0]}
+{"pointer":[3,0,979,144,0,0]}
+{"key":[true,80,0]}
+{"key":[false,80,0]}
+{"text":"example"}
+{"script":"console.log(document.title)"}
+{"reset":true}
+```
+
+Pointer values follow Engine::pointer (kind, flags, x, y, dx, dy). Keyboard
+values are down, key code and modifiers. Closing stdin ends the process.
+Each stdout record has a little-endian 32-bit prefix. Bit 31 identifies
+a UTF-8 diagnostic. The remaining 31 bits give the byte count. Image records
+are packed RGBA8 rows of a frame composited over white. Only changed scenes
+publish pixels. Continue draining stdout while sending input.
+
+### Worker lifetime
+
+The stream process checks its JavaScript worker about every two seconds.
+A fixed expression runs through ABI 3 and the helper releases each result
+before it queues another. The probe works without console output or animation.
+An idle document does not need to publish pixels to stay alive. Reset drops
+the previous engine and any outstanding probe before starting a replacement.
+This avoids reserving two V8 code ranges at once. The first ready paint of
+each new engine also counts as progress so rapid resets can continue even
+when they interrupt probes. Later paints do not refresh the timeout.
+
+An independent thread terminates the helper with exit code 124 after 15 seconds
+without progress, including during blocked startup, output or shutdown.
+Drain stdout continuously. The deadline is a last resort for this disposable
+process. Hosts should still close the input and reap the child promptly on Stop,
+navigation or loss of visibility. The library itself never exits the host.
+This check does not impose a memory budget or isolate untrusted scripts.

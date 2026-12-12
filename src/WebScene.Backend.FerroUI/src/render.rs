@@ -57,6 +57,7 @@ struct RetainedLayer {
 }
 #[derive(Default)]
 pub(crate) struct Renderer {
+    pub fonts: Arc<crate::FontSet>,
     revision: u64,
     layers: BTreeMap<u32, RetainedLayer>,
     svg: SvgCache,
@@ -82,8 +83,8 @@ impl Renderer {
         };
         let (background, foreground) = if scene.header.flags & 2 != 0 {
             (
-                Some(dom(scene, false, &mut self.svg)?),
-                Some(dom(scene, true, &mut self.svg)?),
+                Some(dom(scene, false, &mut self.svg, &self.fonts)?),
+                Some(dom(scene, true, &mut self.svg, &self.fonts)?),
             )
         } else if checkpoint {
             (None, None)
@@ -101,7 +102,14 @@ impl Renderer {
         // source layers first. Cycles and self-copies see the previous retained version.
         let mut states = vec![0u8; scene.layers.len()];
         for i in 0..scene.layers.len() {
-            compile_layer(i, scene, &mut layers, &mut states, &mut self.svg)?;
+            compile_layer(
+                i,
+                scene,
+                &mut layers,
+                &mut states,
+                &mut self.svg,
+                &self.fonts,
+            )?;
         }
         let mut ordered: Vec<_> = layers.values().cloned().collect();
         ordered.sort_by_key(|l| (l.meta.reserved as i32, l.meta.node_id));
@@ -132,7 +140,72 @@ fn unsupported(what: &str, kind: u32) -> Error {
         "FerroUI presenter does not support {what} command {kind}"
     ))
 }
-fn dom(scene: &Scene, foreground: bool, svg: &mut SvgCache) -> Result<Picture, Error> {
+// Match the native DOM clip resource flags, independent of canvas path flags.
+fn clip_shape(canvas: &Canvas, scene: &Scene, c: &Command, rounded: RRect) {
+    if c.flags & (1 << 31) == 0 {
+        canvas.clip_rrect(rounded, ClipOp::Intersect, true);
+        return;
+    }
+    let empty = || {
+        canvas.clip_rect(Rect::default(), ClipOp::Intersect, false);
+    };
+    let Some(mut path) = Path::from_svg(scene.string(c.flags & 0x0fff_ffff)) else {
+        return empty();
+    };
+    if c.flags & (1 << 30) != 0 {
+        path.set_fill_type(PathFillType::EvenOdd);
+    }
+    let relative = c.flags & (1 << 29) != 0;
+    let unit_box = c.flags & (1 << 28) != 0;
+    if unit_box && !(c.width > 0. && c.height > 0.) {
+        return empty();
+    }
+    if unit_box || relative {
+        let (sx, sy) = if unit_box {
+            (c.width, c.height)
+        } else {
+            (1., 1.)
+        };
+        let (x, y) = if relative { (c.x, c.y) } else { (0., 0.) };
+        path = path.with_transform(&matrix(&[sx, 0., 0., sy, x, y]));
+    }
+    canvas.clip_path(&path, ClipOp::Intersect, true);
+}
+
+fn backdrop_filter(resource: &str) -> Option<skia_safe::ImageFilter> {
+    use skia_safe::{color_filters, image_filters, ColorMatrix, TileMode};
+    let mut filter = None;
+    for (i, part) in resource
+        .strip_prefix("webscene-backdrop-v1\t")?
+        .split(';')
+        .enumerate()
+    {
+        let (kind, amount) = part.split_once('=')?;
+        let amount: f32 = amount.parse().ok()?;
+        if i >= 16 || !amount.is_finite() || amount < 0. {
+            return None;
+        }
+        filter = Some(match kind {
+            "blur" if amount <= 64. => {
+                image_filters::blur((amount, amount), TileMode::Clamp, filter, None)?
+            }
+            "saturate" if amount <= 10. => {
+                let mut m = ColorMatrix::default();
+                m.set_saturation(amount);
+                image_filters::color_filter(color_filters::matrix(&m, None), filter, None)?
+            }
+            _ => return None,
+        });
+    }
+    filter
+}
+
+fn dom(
+    scene: &Scene,
+    foreground: bool,
+    svg: &mut SvgCache,
+    fonts: &crate::FontSet,
+) -> Result<Picture, Error> {
     let mut recorder = PictureRecorder::new();
     let canvas = recorder.begin_recording(
         Rect::from_wh(
@@ -156,7 +229,28 @@ fn dom(scene: &Scene, foreground: bool, svg: &mut SvgCache) -> Result<Picture, E
             }
             12 => {
                 canvas.save();
-                canvas.clip_rrect(rounded, ClipOp::Intersect, true);
+                clip_shape(canvas, scene, c, rounded);
+            }
+            48 => {
+                if foreground
+                    && c.x.is_finite()
+                    && c.y.is_finite()
+                    && c.width > 0.
+                    && c.height > 0.
+                    && c.width * c.height <= 67_108_864.
+                {
+                    if let Some(filter) = backdrop_filter(scene.string(c.flags)) {
+                        let count = canvas.save();
+                        canvas.clip_rrect(rounded, ClipOp::Intersect, true);
+                        let bounds = rect(c);
+                        canvas.save_layer(
+                            &skia_safe::canvas::SaveLayerRec::default()
+                                .bounds(&bounds)
+                                .backdrop(&filter),
+                        );
+                        canvas.restore_to_count(count);
+                    }
+                }
             }
             15 => {
                 canvas.save();
@@ -205,6 +299,7 @@ fn dom(scene: &Scene, foreground: bool, svg: &mut SvgCache) -> Result<Picture, E
                 let size = parts[0].parse().unwrap_or(16.0);
                 let text = parts[if parts.len() == 7 { 6 } else { 5 }];
                 let para = crate::text::paragraph(
+                    fonts,
                     text,
                     parts[4],
                     size,
@@ -256,7 +351,21 @@ fn dom(scene: &Scene, foreground: bool, svg: &mut SvgCache) -> Result<Picture, E
                 }
             }
             6 if foreground => {
-                svg.draw(canvas, scene.string(c.flags), rect(c), c.stroke_width)?;
+                if let Some(crate::scene::Resource::Raster(image)) =
+                    scene.strings.get(c.flags as usize)
+                {
+                    // The native layout engine supplies the object-fit destination
+                    // and the rounded content box clip preceding this command.
+                    canvas.draw_image_rect_with_sampling_options(
+                        image,
+                        None,
+                        rect(c),
+                        skia_safe::FilterMode::Linear,
+                        &Paint::default(),
+                    );
+                } else {
+                    svg.draw(canvas, scene.string(c.flags), rect(c), c.stroke_width)?;
+                }
             }
             21 | 22 if (c.kind == 22) == foreground => {
                 let resource = scene.string(c.flags);
@@ -264,13 +373,20 @@ fn dom(scene: &Scene, foreground: bool, svg: &mut SvgCache) -> Result<Picture, E
                     .strip_prefix("webscene-bg-v2\t")
                     .and_then(|s| s.split('\t').next())
                     .unwrap_or(resource);
-                if let Some(shader) = linear_gradient(gradient, rect(c)) {
-                    p.set_shader(shader);
+                // CSS paints the first image closest to the viewer. An image's
+                // opacity comes from its stops, not its fallback background color.
+                for layer in split_components(gradient).into_iter().rev() {
+                    if layer == "none" {
+                        continue;
+                    }
+                    let shader = linear_gradient(layer, rect(c))
+                        .or_else(|| radial_gradient(layer, rect(c)))
+                        .or_else(|| conic_gradient(layer, rect(c)))
+                        .ok_or_else(|| {
+                            Error(format!("Unsupported background gradient: {layer}"))
+                        })?;
+                    p.set_alpha(255).set_shader(shader);
                     canvas.draw_rrect(rounded, &p);
-                } else {
-                    return Err(Error(format!(
-                        "Unsupported background gradient: {resource}"
-                    )));
                 }
             }
             33 | 34 if (c.kind == 34) == foreground => {
@@ -342,7 +458,15 @@ impl SvgCache {
         };
         let save = canvas.save();
         canvas.rotate(rotation, Some(destination.center()));
-        canvas.draw_image_rect(&image, None, destination, &Paint::default());
+        // Combine the 2x raster samples at CSS pixel scale. Nearest sampling
+        // drops three out of four samples and leaves jagged paths and text.
+        canvas.draw_image_rect_with_sampling_options(
+            &image,
+            None,
+            destination,
+            skia_safe::FilterMode::Linear,
+            &Paint::default(),
+        );
         canvas.restore_to_count(save);
         Ok(())
     }
@@ -416,47 +540,196 @@ fn split_components(s: &str) -> Vec<&str> {
     parts.push(s[start..].trim());
     parts
 }
-fn linear_gradient(s: &str, r: Rect) -> Option<skia_safe::Shader> {
-    let s = s.strip_prefix("linear-gradient(")?.strip_suffix(')')?;
-    let mut parts = split_components(s);
-    let mut angle = 180.0f32;
-    if let Some(a) = parts[0]
-        .strip_suffix("deg")
-        .and_then(|s| s.parse::<f32>().ok())
-    {
-        angle = a;
-        parts.remove(0);
-    } else if parts[0].starts_with("to ") {
-        angle = match parts[0] {
-            "to top" => 0.0,
-            "to right" => 90.0,
-            "to bottom" => 180.0,
-            "to left" => 270.0,
-            _ => return None,
-        };
-        parts.remove(0);
+fn direction(value: &str, r: Rect) -> Option<(f32, f32)> {
+    // A diagonal's perpendicular crosses the two adjacent corners (CSS Images 3).
+    let corner = |x: f32, y: f32| {
+        let n = r.height().hypot(r.width()).max(f32::EPSILON);
+        (x * r.height() / n, y * r.width() / n)
+    };
+    Some(match value {
+        "to top" => (0., -1.),
+        "to right" => (1., 0.),
+        "to bottom" => (0., 1.),
+        "to left" => (-1., 0.),
+        "to bottom right" | "to right bottom" => corner(1., 1.),
+        "to top left" | "to left top" => corner(-1., -1.),
+        "to bottom left" | "to left bottom" => corner(-1., 1.),
+        "to top right" | "to right top" => corner(1., -1.),
+        _ => {
+            let a = turns(value)? * std::f32::consts::TAU;
+            (a.sin(), -a.cos())
+        }
+    })
+}
+
+fn turns(value: &str) -> Option<f32> {
+    if value == "0" {
+        return Some(0.);
     }
+    [
+        ("deg", 360.),
+        ("grad", 400.),
+        ("rad", std::f32::consts::TAU),
+        ("turn", 1.),
+    ]
+    .into_iter()
+    .find_map(|(unit, divisor)| {
+        let n = value.strip_suffix(unit)?.parse::<f32>().ok()? / divisor;
+        n.is_finite().then_some(n)
+    })
+}
+
+fn percent(value: &str) -> Option<f32> {
+    let n = value.strip_suffix('%')?.parse::<f32>().ok()? / 100.;
+    n.is_finite().then_some(n)
+}
+
+fn gradient_stops(parts: &[&str], length: f32) -> Option<(Vec<skia_safe::Color4f>, Vec<f32>)> {
+    parse_stops(parts, |token| {
+        percent(token).or_else(|| {
+            let n = token.strip_suffix("px")?.parse::<f32>().ok()? / length;
+            n.is_finite().then_some(n)
+        })
+    })
+}
+
+// A two-position stop expands to two equal colors before distributing
+// unspecified stops. Only split off trailing positions, preserving rgb(...)
+// and other color functions that can contain spaces.
+fn parse_stops(
+    parts: &[&str],
+    position: impl Fn(&str) -> Option<f32>,
+) -> Option<(Vec<skia_safe::Color4f>, Vec<f32>)> {
     if parts.len() < 2 {
         return None;
     }
-    let (mut colors, mut positions) = (vec![], vec![]);
-    for (i, s) in parts.iter().enumerate() {
-        let (value, pos) = if let Some((c, p)) = s.rsplit_once(' ') {
-            if let Some(n) = p.strip_suffix('%').and_then(|n| n.parse::<f32>().ok()) {
-                (c, n / 100.0)
-            } else {
-                (*s, i as f32 / (parts.len() - 1) as f32)
-            }
-        } else {
-            (*s, i as f32 / (parts.len() - 1) as f32)
-        };
-        let c = value.parse::<csscolorparser::Color>().ok()?;
-        let [r, g, b, a] = c.to_rgba8();
-        colors.push(skia_safe::Color4f::from(Color::from_argb(a, r, g, b)));
-        positions.push(pos);
+    let split = |s: &str| {
+        let (prefix, token) = s.rsplit_once(char::is_whitespace)?;
+        Some((prefix.trim_end().len(), position(token)?))
+    };
+    let mut colors = vec![];
+    let mut positions = vec![];
+    for &stop in parts {
+        let mut value = stop;
+        let last = split(value).map(|(len, pos)| {
+            value = &value[..len];
+            pos
+        });
+        let first = last.and_then(|_| split(value)).map(|(len, pos)| {
+            value = &value[..len];
+            pos
+        });
+        let [r, g, b, a] = value.parse::<csscolorparser::Color>().ok()?.to_rgba8();
+        let color = skia_safe::Color4f::from(Color::from_argb(a, r, g, b));
+        if let Some(pos) = first {
+            colors.push(color);
+            positions.push(Some(pos));
+        }
+        colors.push(color);
+        positions.push(last);
     }
-    let d = (angle.to_radians().sin(), -angle.to_radians().cos());
+    positions[0].get_or_insert(0.);
+    positions.last_mut()?.get_or_insert(1.);
+    let mut previous = 0;
+    for i in 1..positions.len() {
+        if let Some(pos) = positions[i] {
+            let start = positions[previous]?;
+            let end = pos.max(start);
+            for (offset, stop) in positions[previous + 1..i].iter_mut().enumerate() {
+                *stop = Some(start + (end - start) * (offset + 1) as f32 / (i - previous) as f32);
+            }
+            positions[i] = Some(end);
+            previous = i;
+        }
+    }
+    Some((colors, positions.into_iter().collect::<Option<Vec<_>>>()?))
+}
+
+fn conic_gradient(s: &str, r: Rect) -> Option<skia_safe::Shader> {
+    let s = s.strip_prefix("conic-gradient(")?.strip_suffix(')')?;
+    let parts = split_components(s);
+    let mut stops = parts.as_slice();
+    let mut angle = 0.;
+    let mut center = r.center();
+    if parts[0].starts_with("from ") || parts[0].starts_with("at ") {
+        let mut tokens = parts[0].split_whitespace().peekable();
+        if tokens.peek() == Some(&"from") {
+            tokens.next();
+            angle = turns(tokens.next()?)?.rem_euclid(1.) * 360.;
+        }
+        if let Some(keyword) = tokens.next() {
+            if keyword != "at" {
+                return None;
+            }
+            match tokens.collect::<Vec<_>>().as_slice() {
+                ["center"] => {}
+                [x, y] => {
+                    center = Point::new(
+                        r.left + percent(x)? * r.width(),
+                        r.top + percent(y)? * r.height(),
+                    )
+                }
+                _ => return None,
+            }
+        }
+        stops = &parts[1..];
+    }
+    let (colors, positions) = parse_stops(stops, |p| percent(p).or_else(|| turns(p)))?;
+    // Skia starts on the positive x axis. CSS starts at twelve o'clock.
+    let rotation = Matrix::rotate_deg_pivot(angle - 90., center);
+    use skia_safe::gradient::{Colors, Gradient, Interpolation};
+    skia_safe::gradient::shaders::sweep_gradient(
+        center,
+        (0., 360.),
+        &Gradient::new(
+            Colors::new(&colors, Some(&positions), skia_safe::TileMode::Clamp, None),
+            Interpolation {
+                in_premul: skia_safe::gradient::interpolation::InPremul::Yes,
+                ..Default::default()
+            },
+        ),
+        &rotation,
+    )
+}
+
+// A circle defaults to farthest-corner. Ellipses have different radii
+// and must not silently use the circular approximation.
+fn radial_gradient(s: &str, r: Rect) -> Option<skia_safe::Shader> {
+    let s = s.strip_prefix("radial-gradient(")?.strip_suffix(')')?;
+    let parts = split_components(s);
+    let (x, y) = match parts[0].split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["circle"] | ["circle", "at", "center"] => (0.5, 0.5),
+        ["circle", "at", x, y] => (percent(x)?, percent(y)?),
+        _ => return None,
+    };
+    let radius =
+        (r.width() * x.abs().max((1. - x).abs())).hypot(r.height() * y.abs().max((1. - y).abs()));
+    let (colors, positions) = gradient_stops(&parts[1..], radius)?;
+    use skia_safe::gradient::{Colors, Gradient, Interpolation};
+    skia_safe::gradient::shaders::radial_gradient(
+        ((r.left + x * r.width(), r.top + y * r.height()), radius),
+        &Gradient::new(
+            Colors::new(&colors, Some(&positions), skia_safe::TileMode::Clamp, None),
+            Interpolation {
+                in_premul: skia_safe::gradient::interpolation::InPremul::Yes,
+                ..Default::default()
+            },
+        ),
+        None,
+    )
+}
+
+fn linear_gradient(s: &str, r: Rect) -> Option<skia_safe::Shader> {
+    let s = s.strip_prefix("linear-gradient(")?.strip_suffix(')')?;
+    let mut parts = split_components(s);
+    let d = if let Some(dir) = direction(parts[0], r) {
+        parts.remove(0);
+        dir
+    } else {
+        (0., 1.)
+    };
     let half = (r.width() * d.0.abs() + r.height() * d.1.abs()) * 0.5;
+    let (colors, positions) = gradient_stops(&parts, 2. * half)?;
     let center = r.center();
     use skia_safe::gradient::{Colors, Gradient, Interpolation};
     skia_safe::gradient::shaders::linear_gradient(
@@ -466,7 +739,10 @@ fn linear_gradient(s: &str, r: Rect) -> Option<skia_safe::Shader> {
         ),
         &Gradient::new(
             Colors::new(&colors, Some(&positions), skia_safe::TileMode::Clamp, None),
-            Interpolation::default(),
+            Interpolation {
+                in_premul: skia_safe::gradient::interpolation::InPremul::Yes,
+                ..Default::default()
+            },
         ),
         None,
     )
@@ -552,6 +828,7 @@ fn canvas_layer(
     l: &Layer,
     layers: &BTreeMap<u32, RetainedLayer>,
     svg: &mut SvgCache,
+    fonts: &crate::FontSet,
 ) -> Result<Picture, Error> {
     let mut recorder = PictureRecorder::new();
     let canvas = recorder.begin_recording(
@@ -655,7 +932,7 @@ fn canvas_layer(
             25 | 26 => {
                 let (size, family) = font(&state.font);
                 let p = state.paint(c.kind == 25);
-                let para = crate::text::paragraph(resource, &family, size, 400, 0.0, 0.0);
+                let para = crate::text::paragraph(fonts, resource, &family, size, 400, 0.0, 0.0);
                 let width = para.max_intrinsic_width();
                 let x = v[0]
                     + match state.align.as_str() {
@@ -956,6 +1233,7 @@ fn compile_layer(
     layers: &mut BTreeMap<u32, RetainedLayer>,
     states: &mut [u8],
     svg: &mut SvgCache,
+    fonts: &crate::FontSet,
 ) -> Result<(), Error> {
     let l = &scene.layers[index];
     if states[index] != 0 || l.flags & 2 != 0 {
@@ -970,11 +1248,11 @@ fn compile_layer(
                 .iter()
                 .position(|other| other.node_id == c.resource_id)
             {
-                compile_layer(source, scene, layers, states, svg)?;
+                compile_layer(source, scene, layers, states, svg, fonts)?;
             }
         }
     }
-    let picture = canvas_layer(scene, l, layers, svg)?;
+    let picture = canvas_layer(scene, l, layers, svg, fonts)?;
     layers.insert(l.node_id, RetainedLayer { meta: *l, picture });
     states[index] = 2;
     Ok(())
@@ -984,6 +1262,65 @@ fn compile_layer(
 mod tests {
     use super::*;
     use crate::ffi;
+    #[test]
+    fn css_corners_follow_the_box_and_missing_stops_interpolate() {
+        let r = Rect::from_wh(400., 300.);
+        assert_eq!(direction("to bottom right", r), Some((0.6, 0.8)));
+        assert_eq!(direction("to left top", r), Some((-0.6, -0.8)));
+        let (_, pos) =
+            gradient_stops(&["red", "blue", "black 60%", "white 100px", "purple"], 200.).unwrap();
+        assert_eq!(pos, vec![0., 0.3, 0.6, 0.6, 1.]);
+        assert!(linear_gradient("linear-gradient(.25turn, red, blue)", r).is_some());
+    }
+
+    #[test]
+    fn conic_gradients_start_at_top_and_preserve_hard_stops() {
+        let mut s = scene(1, 0, 3);
+        s.strings.push(crate::scene::Resource::Text("webscene-bg-v2\tconic-gradient(rgb(255, 0, 0) 0% 90deg, blue 25% 1turn)\trepeat\t0% 0%\tauto".into()));
+        s.commands.push(Command {
+            kind: 21,
+            width: 40.,
+            height: 40.,
+            ..Default::default()
+        });
+        let mut r = Renderer::default();
+        r.apply(&s).unwrap();
+        assert_eq!(pixel(&r, 32, 8), Color::RED);
+        assert_eq!(pixel(&r, 32, 21), Color::BLUE);
+        assert_eq!(pixel(&r, 8, 8), Color::BLUE);
+        let rect = Rect::from_wh(40., 40.);
+        assert!(
+            conic_gradient("conic-gradient(from .25turn at 50% 30%, red, blue)", rect).is_some()
+        );
+        assert!(conic_gradient("conic-gradient(from NaNdeg, red, blue)", rect).is_none());
+    }
+
+    #[test]
+    fn transparent_background_and_layered_gradients() {
+        let mut s = scene(1, 0, 3);
+        s.strings.push(crate::scene::Resource::Text("webscene-bg-v2\tlinear-gradient(to bottom right, transparent, transparent),radial-gradient(circle at 25% 25%, red, transparent 50%),linear-gradient(blue,blue)\trepeat\t0% 0%\tauto".into()));
+        s.commands.push(Command {
+            kind: 21,
+            width: 40.,
+            height: 40.,
+            rgba: 0,
+            ..Default::default()
+        });
+        let picture = dom(
+            &s,
+            false,
+            &mut SvgCache::default(),
+            &crate::FontSet::default(),
+        )
+        .unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((40, 40)).unwrap();
+        surface.canvas().draw_picture(picture, None, None);
+        let pixels = surface.peek_pixels().unwrap();
+        let center = pixels.get_color((10, 10));
+        assert!(center.r() > 240 && center.a() == 255);
+        assert_eq!(pixels.get_color((39, 39)), Color::BLUE);
+    }
+
     fn scene(revision: u64, base: u64, flags: u32) -> Scene {
         Scene {
             header: ffi::webscene_scene_header {
@@ -1026,6 +1363,151 @@ mod tests {
         renderer.frame.draw(s.canvas());
         s.peek_pixels().unwrap().get_color((x, y))
     }
+    #[test]
+    fn polygon_clip_uses_object_bounds_and_clips_invalid_paths() {
+        let mut s = scene(1, 0, 3);
+        s.strings
+            .push(crate::scene::Resource::Text("M0 0 L1 0 L0 1 Z".into()));
+        s.commands.push(Command {
+            kind: 12,
+            flags: 0xb000_0000,
+            x: 10.,
+            y: 10.,
+            width: 20.,
+            height: 20.,
+            ..Default::default()
+        });
+        s.commands.push(Command {
+            kind: 9,
+            rgba: 0xff0000ff,
+            width: 40.,
+            height: 40.,
+            ..Default::default()
+        });
+        let mut r = Renderer::default();
+        r.apply(&s).unwrap();
+        assert_eq!(pixel(&r, 12, 12), Color::RED);
+        assert_eq!(pixel(&r, 25, 25), Color::TRANSPARENT);
+        assert_eq!(pixel(&r, 2, 2), Color::TRANSPARENT);
+        s.strings[0] = crate::scene::Resource::Text("broken".into());
+        r = Renderer::default();
+        r.apply(&s).unwrap();
+        assert_eq!(pixel(&r, 12, 12), Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn backdrop_blends_only_inside_its_bounds() {
+        assert!(backdrop_filter("webscene-backdrop-v1\tblur=65").is_none());
+        assert!(backdrop_filter("webscene-backdrop-v1\tblur=3;saturate=NaN").is_none());
+        let mut s = scene(1, 0, 3);
+        s.strings.push(crate::scene::Resource::Text(
+            "webscene-backdrop-v1\tblur=3;saturate=1".into(),
+        ));
+        s.commands.push(Command {
+            kind: 9,
+            rgba: 0xff0000ff,
+            width: 40.,
+            height: 40.,
+            ..Default::default()
+        });
+        s.commands.push(Command {
+            kind: 9,
+            rgba: 0x0000ffff,
+            x: 20.,
+            width: 20.,
+            height: 40.,
+            ..Default::default()
+        });
+        s.commands.push(Command {
+            kind: 48,
+            x: 5.,
+            y: 5.,
+            width: 30.,
+            height: 30.,
+            ..Default::default()
+        });
+        let mut r = Renderer::default();
+        r.apply(&s).unwrap();
+        assert_eq!(pixel(&r, 19, 1), Color::RED);
+        let edge = pixel(&r, 19, 20);
+        assert!(edge.r() > 0 && edge.b() > 0, "{edge:?}");
+    }
+
+    #[test]
+    fn raster_scene_resources_survive_the_lease_and_respect_the_clip() {
+        let mut source = skia_safe::surfaces::raster_n32_premul((4, 2)).unwrap();
+        source.canvas().clear(Color::RED);
+        let png = source
+            .image_snapshot()
+            .encode(None, skia_safe::EncodedImageFormat::PNG, None)
+            .unwrap();
+        let mut bytes = b"webscene-raster-v1\t".to_vec();
+        bytes.extend_from_slice(png.as_bytes());
+        let mut entry = ffi::webscene_scene_string {
+            byte_offset: 0,
+            byte_length: bytes.len() as u32,
+        };
+        let commands = [
+            Command {
+                kind: 12,
+                x: 10.,
+                y: 5.,
+                width: 20.,
+                height: 20.,
+                ..Default::default()
+            },
+            Command {
+                kind: 6,
+                width: 40.,
+                height: 30.,
+                ..Default::default()
+            },
+            Command {
+                kind: 13,
+                ..Default::default()
+            },
+        ];
+        let mut view = ffi::webscene_scene_view {
+            abi_version: 2,
+            struct_size: size_of::<ffi::webscene_scene_view>() as u32,
+            header: ffi::webscene_scene_header {
+                command_count: 3,
+                ..scene(1, 0, 3).header
+            },
+            commands: commands.as_ptr(),
+            strings: &entry,
+            string_count: 1,
+            string_bytes: bytes.as_ptr().cast(),
+            string_byte_count: entry.byte_length,
+            ..Default::default()
+        };
+        let owned = unsafe { Scene::copy(&view) }.unwrap();
+        entry.byte_length = 20;
+        view.strings = &entry;
+        assert!(unsafe { Scene::copy(&view) }.is_err());
+        drop(bytes);
+        let mut renderer = Renderer::default();
+        renderer.apply(&owned).unwrap();
+        assert_eq!(pixel(&renderer, 15, 12), Color::RED);
+        assert_eq!(pixel(&renderer, 5, 12), Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn svg_half_pixel_edge_preserves_coverage() {
+        let mut surface = skia_safe::surfaces::raster_n32_premul((4, 4)).unwrap();
+        surface.canvas().clear(Color::TRANSPARENT);
+        SvgCache::default().draw(
+            surface.canvas(),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="1.5" height="4"/></svg>"#,
+            Rect::from_wh(4., 4.),
+            0.,
+        ).unwrap();
+        let pixels = surface.peek_pixels().unwrap();
+        assert_eq!(pixels.get_color((0, 1)).a(), 255);
+        assert!((126..=129).contains(&pixels.get_color((1, 1)).a()));
+        assert_eq!(pixels.get_color((2, 1)).a(), 0);
+    }
+
     #[test]
     fn rounded_border_colors_paint_only_their_assigned_sides() {
         let mut s = scene(1, 0, 3);

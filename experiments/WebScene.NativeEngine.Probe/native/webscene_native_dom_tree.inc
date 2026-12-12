@@ -40,6 +40,17 @@ webscene_text_metrics native_document::measure_text(
     float letter_spacing,
     float word_spacing) const
 {
+    return measure_run(value, family, font_size, font_weight, letter_spacing, word_spacing).text;
+}
+
+webscene_text_metrics_with_font native_document::measure_run(
+    std::string_view value,
+    std::string_view family,
+    float font_size,
+    int32_t font_weight,
+    float letter_spacing,
+    float word_spacing) const
+{
 #if defined(WEBSCENE_NATIVE_ENGINE_TEXT_MEASUREMENT_LOOKUP_CONTROL)
     text_measurement_key lookup_key{
         std::string(value),
@@ -78,7 +89,8 @@ webscene_text_metrics native_document::measure_text(
         + static_cast<float>(space_count) * word_spacing;
     const auto fallback_advance = fallback_text_width(value, font_size)
         + fallback_spacing;
-    webscene_text_metrics measured{
+    webscene_text_metrics_with_font measured{};
+    measured.text = webscene_text_metrics{
         sizeof(webscene_text_metrics),
         fallback_advance,
         font_size * 0.9F,
@@ -89,8 +101,9 @@ webscene_text_metrics native_document::measure_text(
         font_size * 0.9F,
         font_size * 0.1F};
     if (text_measure_callback_ != nullptr) {
-        webscene_text_metrics metrics{};
-        metrics.struct_size = sizeof(metrics);
+        webscene_text_metrics_with_font run{};
+        auto& metrics = run.text;
+        metrics.struct_size = sizeof(run);
         if (text_measure_callback_(
                 text_measure_user_data_,
                 value.data(),
@@ -109,7 +122,7 @@ webscene_text_metrics native_document::measure_text(
             && std::isfinite(metrics.descent)
             && metrics.descent >= 0
             && std::isfinite(metrics.leading)) {
-            measured = metrics;
+            measured = run;
         }
     }
 #if defined(WEBSCENE_NATIVE_ENGINE_TEXT_MEASUREMENT_LOOKUP_CONTROL)

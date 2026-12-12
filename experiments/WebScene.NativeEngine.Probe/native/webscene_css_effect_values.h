@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
+#include <cmath>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -59,12 +61,13 @@ inline bool is_effect_property(std::string_view name) noexcept
 {
     return name == "mask-image" || name == "mask-size" || name == "mask-position"
         || name == "mask-repeat" || name == "mask-composite" || name == "mask-mode"
-        || name == "clip-path"
+        || name == "clip-path" || name == "text-overflow" || name == "stroke-dasharray"
         || name == "filter" || name == "backdrop-filter";
 }
 
 inline std::string_view effect_initial_value(std::string_view name) noexcept
 {
+    if (name == "text-overflow") return "clip";
     if (name == "mask-size") return "auto";
     if (name == "mask-position") return "0% 0%";
     if (name == "mask-repeat") return "repeat";
@@ -388,6 +391,37 @@ inline std::optional<std::string> normalize_effect_value(
     if (normalized == "initial" || normalized == "unset" || normalized == "revert"
         || normalized == "revert-layer") return std::string(effect_initial_value(name));
     if (normalized == "inherit") return normalized;
+    if (name == "text-overflow") {
+        if (normalized == "clip" || normalized == "ellipsis") return normalized;
+        return std::nullopt;
+    }
+    if (name == "stroke-dasharray" && normalized != "none") {
+        // Unitless SVG lengths, percentages and CSS pixels. A comma or
+        // whitespace separates consecutive numbers.
+        auto list = std::string_view(normalized);
+        const auto skip_space = [&] {
+            while (!list.empty() && std::isspace(static_cast<unsigned char>(list.front())))
+                list.remove_prefix(1);
+        };
+        while (!list.empty()) {
+            float length = 0;
+            const auto part = std::from_chars(list.data(), list.data() + list.size(), length);
+            if (part.ec != std::errc{} || length < 0 || !std::isfinite(length))
+                return std::nullopt;
+            list.remove_prefix(part.ptr - list.data());
+            if (list.starts_with("px")) list.remove_prefix(2);
+            else if (list.starts_with('%')) list.remove_prefix(1);
+            if (list.empty()) break;
+            const auto previous = list.size();
+            skip_space();
+            if (list.starts_with(',')) {
+                list.remove_prefix(1);
+                skip_space();
+                if (list.empty()) return std::nullopt;
+            } else if (list.size() == previous) return std::nullopt;
+        }
+        return normalized;
+    }
     if (normalized == "none") {
         if (name == "mask-mode") return std::nullopt;
         return normalized;

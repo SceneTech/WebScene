@@ -31,7 +31,7 @@ type ErrorHandler = Rc<dyn Fn(&Error)>;
 /// Focusable FerroUI control presenting a WebScene native document through a Skia lease.
 ///
 /// `open` creates the runtime; `load_url` navigates; `close` joins the worker. Detaching
-/// suspends frame driving, and reattaching resumes the retained document. UI callbacks
+/// suspends frame driving unless close-on-hide is enabled. UI callbacks
 /// run after native calls and after the engine borrow has been released.
 #[repr(C)]
 pub struct WebSceneView {
@@ -41,6 +41,7 @@ pub struct WebSceneView {
     timer: RefCell<Option<Rc<DispatcherTimer>>>,
     viewport: Cell<(f64, f64, f64)>,
     visible: Cell<bool>,
+    close_when_hidden: Cell<bool>,
     failed: Cell<bool>,
     cursor_kind: Cell<u32>,
     buttons: Cell<u32>,
@@ -64,6 +65,7 @@ impl WebSceneView {
             timer: RefCell::new(None),
             viewport: Cell::new((0.0, 0.0, 0.0)),
             visible: Cell::new(false),
+            close_when_hidden: Cell::new(false),
             failed: Cell::new(false),
             cursor_kind: Cell::new(u32::MAX),
             buttons: Cell::new(0),
@@ -92,12 +94,25 @@ impl WebSceneView {
         }
         Ok(())
     }
+    /// Release the runtime when the attached view becomes effectively hidden
+    /// or leaves the tree. Reopening requires an explicit open and load_url.
+    /// Hosts that clip or pan a visible control must call close themselves.
+    pub fn set_close_when_hidden(&self, enabled: bool) {
+        self.close_when_hidden.set(enabled);
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.engine.borrow().is_some()
+    }
+
     pub fn close(&self) {
         if let Some(timer) = self.timer.borrow_mut().take() {
             timer.stop();
         }
         self.detach_composition();
         self.engine.borrow_mut().take();
+        self.visible.set(false);
+        self.buttons.set(0);
         self.invalidate_visual();
     }
     pub fn load_url(&self, url: &str) -> Result<(), Error> {
@@ -165,7 +180,11 @@ impl WebSceneView {
         self.tick();
     }
     fn tick(&self) {
-        if self.failed.get() {
+        if self.close_when_hidden.get() && !self.is_effectively_visible() {
+            self.close();
+            return;
+        }
+        if self.failed.get() || !self.is_open() {
             return;
         }
         self.attach_composition();
@@ -361,6 +380,11 @@ impl VisualImpl for WebSceneView {
         this.start();
     }
     fn on_detached_from_visual_tree(this: &Self, e: &VisualTreeAttachmentEventArgs) {
+        if this.close_when_hidden.get() {
+            this.close();
+            Self::parent_on_detached_from_visual_tree(this, e);
+            return;
+        }
         if let Some(timer) = this.timer.borrow_mut().take() {
             timer.stop();
         }
@@ -564,7 +588,9 @@ mod tests {
              document.addEventListener('input', e => console.log('CONTROL_TEXT_OK', e.target.value));
              document.addEventListener('wheel', e => console.log('CONTROL_WHEEL', e.deltaX, e.deltaY));
              window.addEventListener('resize', () => console.log('CONTROL_RESIZE', innerWidth, innerHeight));
-             console.log('CONTROL_LISTENERS_READY');",
+             const editorRect = document.getElementById('editor').getBoundingClientRect();
+             console.log('CONTROL_LISTENERS_READY', editorRect.x + editorRect.width / 2,
+                         editorRect.y + editorRect.height / 2);",
         )
         .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -613,16 +639,24 @@ mod tests {
             window.capture_rendered_frame();
             std::thread::sleep(Duration::from_millis(16));
         }
-        window.mouse_down(
-            Point::new(400.0, 210.0),
-            MouseButton::Left,
-            RawInputModifiers::empty(),
-        );
-        window.mouse_up(
-            Point::new(400.0, 210.0),
-            MouseButton::Left,
-            RawInputModifiers::empty(),
-        );
+        // Locate the actual text field. The line boxes above it can vary
+        // between platform fonts and native runtime versions.
+        let editor = messages
+            .borrow()
+            .iter()
+            .find_map(|message| {
+                let diagnostic: serde_json::Value = serde_json::from_str(message).ok()?;
+                let mut parts = diagnostic["message"].as_str()?.split(" | ");
+                if parts.next()? != "CONTROL_LISTENERS_READY" {
+                    return None;
+                }
+                let x: f64 = parts.next()?.parse().ok()?;
+                let y: f64 = parts.next()?.parse().ok()?;
+                (x > 0. && x < 960. && y > 0. && y < 680.).then_some(Point::new(x, y))
+            })
+            .expect("editor center must be visible in the test window");
+        window.mouse_down(editor, MouseButton::Left, RawInputModifiers::empty());
+        window.mouse_up(editor, MouseButton::Left, RawInputModifiers::empty());
         window.key_text_input("é🙂");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
@@ -678,6 +712,34 @@ mod tests {
         window.capture_rendered_frame();
         assert!(view.timer.borrow().is_some());
         assert!(view.composition.borrow().is_some());
+        // The default still supports temporary reparenting. A transient
+        // preview must instead release V8 even if the host caches the view.
+        view.set_close_when_hidden(true);
+        view.set_is_visible(false);
+        view.tick();
+        assert!(!view.is_open());
+        assert!(view.composition.borrow().is_none());
+        assert!(view.timer.borrow().is_none());
+        view.set_is_visible(true);
+        window.capture_rendered_frame();
+        assert!(!view.is_open());
+        for _ in 0..3 {
+            view.open(RuntimeOptions::new(
+                std::env::var("WEBSCENE_NATIVE_ENGINE_LIBRARY").unwrap(),
+            ))
+            .unwrap();
+            view.load_url(url.as_str()).unwrap();
+            assert!(view.is_open());
+            window.set_content(None);
+            window.capture_rendered_frame();
+            assert!(!view.is_open());
+            assert!(view.timer.borrow().is_none());
+            assert!(view.composition.borrow().is_none());
+            assert!(view.execute_script("1").is_err());
+            window.set_content(Some(Rc::new(view.clone().upcast::<Control>())));
+            window.capture_rendered_frame();
+            assert!(!view.is_open());
+        }
         view.close();
         assert!(view.engine.borrow().is_none());
         assert!(view.timer.borrow().is_none());

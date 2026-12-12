@@ -247,9 +247,9 @@ inline property_result apply_pseudo_value(node_style::pseudo_element& pseudo,
             pseudo.background_image.image_value = value;
             pseudo.background_image.image_markup.clear();
             pseudo.background_image.image_view_box.clear();
-            if (value != "none" && !(ascii_lower(value).starts_with("linear-gradient(") || ascii_lower(value).starts_with("radial-gradient("))) {
+            if (value != "none" && !(ascii_lower(value).starts_with("linear-gradient(") || ascii_lower(value).starts_with("radial-gradient(") || ascii_lower(value).starts_with("conic-gradient("))) {
                 decision.classification = "unsupported";
-                decision.semantic_slice = "single linear-gradient layer";
+                decision.semantic_slice = "single gradient layer";
             }
         } else if (name == "background-repeat") {
             pseudo.background_image.repeat = value;
@@ -264,7 +264,7 @@ inline property_result apply_pseudo_value(node_style::pseudo_element& pseudo,
                 : native_document::parse_color(value);
             if (name == "background") {
                 const auto lower = ascii_lower(value);
-                const auto gradient_start = std::min(lower.find("linear-gradient("), lower.find("radial-gradient("));
+                const auto gradient_start = std::min({lower.find("linear-gradient("), lower.find("radial-gradient("), lower.find("conic-gradient(")});
                 if (gradient_start == std::string::npos) {
                     pseudo.background_image.image_value = "none";
                 } else {

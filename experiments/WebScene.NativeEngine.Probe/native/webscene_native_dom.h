@@ -2796,6 +2796,13 @@ private:
     webscene_text_metrics measure_text(
         std::string_view value,
         const dom_node& node) const;
+    webscene_text_metrics_with_font measure_run(
+        std::string_view value,
+        std::string_view family,
+        float font_size,
+        int32_t font_weight,
+        float letter_spacing,
+        float word_spacing) const;
     float measure_text_width(
         std::string_view value,
         const dom_node& node) const
@@ -2944,7 +2951,7 @@ private:
     void* text_measure_user_data_{nullptr};
     mutable std::unordered_map<
         text_measurement_key,
-        webscene_text_metrics,
+        webscene_text_metrics_with_font,
         text_measurement_key_hash,
         text_measurement_key_equal> text_measurement_cache_;
 #if defined(WEBSCENE_NATIVE_ENGINE_INTRINSIC_SIZE_HASH_CACHE_CONTROL)

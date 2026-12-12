@@ -1,3 +1,13 @@
+// A non-replaced inline with a single text run paints its vertical padding
+// outside the line box. Keep the decorated box for paint and hit-testing.
+static bool padded_inline_text(const dom_node& node)
+{
+    return node.style.display == display_mode::inline_flow
+        && (node.style.padding_top.value > 0 || node.style.padding_bottom.value > 0)
+        && node.children.size() == 1
+        && node.children.front()->kind == dom_node_kind::text;
+}
+
 struct resolved_native_grid_named_placement final {
     bool has_row{false};
     bool has_column{false};
@@ -1503,7 +1513,8 @@ void native_document::layout_children(dom_node& parent)
     // element. The specialized text-run fast path only traverses DOM children,
     // so use the general item layout whenever either pseudo exists; otherwise a
     // block ::before is omitted and the originating text paints over it.
-    const auto inline_formatting_context = !has_before && !has_after && !has_inside_marker
+    const auto inline_formatting_context = parent.tag != "#anonymous-block"
+        && !has_before && !has_after && !has_inside_marker
         && !is_flex_container(parent.style.display)
         && std::all_of(
             composed_children(parent).begin(),
@@ -1574,7 +1585,7 @@ void native_document::layout_children(dom_node& parent)
             // Inline-block and inline-table descendants are atomic inline
             // boxes. Flattening their text into the surrounding line discards
             // their own padding, background, and border geometry.
-            if (node.style.display != display_mode::inline_flow) return false;
+            if (node.style.display != display_mode::inline_flow || padded_inline_text(node)) return false;
             const auto append_generated_whitespace = [&](const auto& pseudo) {
                 if (!pseudo_generates_box(pseudo)) return true;
                 // Whitespace-only generated inline content is a line-breaking
@@ -2207,9 +2218,13 @@ void native_document::layout_children(dom_node& parent)
                 ? resolve_length(parent, repeated.minimum, content.width, 0)
                 : resolve_length(parent, repeated.maximum, content.width, 0);
             if (minimum > 0 && content.width > minimum) {
-                const auto count = std::max<size_t>(1U, static_cast<size_t>(
-                    std::floor((content.width + column_gap) / (minimum + column_gap))));
-                effective_columns.assign(count, repeated);
+                // Floor subpixel tracks to 1px for repetition counting and
+                // cap expansion before allocating or converting to size_t.
+                const auto stride = std::max(1.0F, minimum + column_gap);
+                const auto count = std::floor((content.width + column_gap) / stride);
+                if (std::isfinite(count)) {
+                    effective_columns.assign(static_cast<size_t>(std::clamp(count, 1.0F, 1000.0F)), repeated);
+                }
             }
         }
         if (effective_columns.empty() && implicit_column_grid) {
@@ -2982,6 +2997,40 @@ void native_document::layout_children(dom_node& parent)
                 || (is_inline_level(child->style.display)
                     && !inline_item_contains_block_box(child));
         });
+    // A block containing both block and inline children establishes anonymous
+    // block boxes around inline runs. Keep these local to layout so selectors,
+    // events and DOM traversal retain the actual parent and sibling order.
+    std::vector<std::unique_ptr<dom_node>> anonymous_lines;
+    if (!inline_flow && parent.style.display == display_mode::block
+        && !has_before && !has_after && !has_inside_marker) {
+        const auto in_line = [&](const dom_node* item) {
+            return is_inline_level(item->style.display)
+                && !is_out_of_flow(item->style.position)
+                && !inline_item_contains_block_box(item);
+        };
+        size_t write = 0;
+        for (size_t first = 0; first < layout_items.size();) {
+            size_t end = first;
+            size_t visible_items = 0;
+            while (end < layout_items.size() && in_line(layout_items[end])) {
+                if (!is_collapsible_whitespace_text(*layout_items[end])) ++visible_items;
+                ++end;
+            }
+            if (visible_items < 2) {
+                if (end == first) ++end;
+                while (first < end) layout_items[write++] = layout_items[first++];
+                continue;
+            }
+            auto& line = *anonymous_lines.emplace_back(std::make_unique<dom_node>());
+            line.tag = "#anonymous-block";
+            line.parent = &parent;
+            line.visible = parent.visible;
+            line.children.assign(layout_items.begin() + first, layout_items.begin() + end);
+            layout_items[write++] = &line;
+            first = end;
+        }
+        layout_items.resize(write);
+    }
     const auto horizontal = (flex_container && parent.style.direction == flex_direction::row)
         || inline_flow;
     std::pmr::vector<dom_node*> ordered_children{&layout_scratch_->pool};
@@ -3119,6 +3168,8 @@ void native_document::layout_children(dom_node& parent)
 
         std::pmr::vector<const dom_node*> items;
         float outer_main_size{0};
+        float cross_size{0};
+        float justify_gap{0};
     };
     std::pmr::vector<flex_line> wrapped_flex_lines{&layout_scratch_->pool};
     std::pmr::unordered_map<const dom_node*, size_t> wrapped_flex_line_indices{
@@ -3147,6 +3198,12 @@ void native_document::layout_children(dom_node& parent)
             if (!line->items.empty()) line->outer_main_size += main_gap;
             line->outer_main_size += margins + base;
             line->items.push_back(child);
+            const auto height = is_specified(child->style.height)
+                ? outer_authored_size(*child, false, content.height)
+                : intrinsic_size(*child, false, content.height);
+            line->cross_size = std::max(line->cross_size, height
+                + resolve_length(*child, child->style.margin_top, content.height, 0)
+                + resolve_length(*child, child->style.margin_bottom, content.height, 0));
             wrapped_flex_line_indices.emplace(child, wrapped_flex_lines.size() - 1U);
         }
     }
@@ -3257,7 +3314,7 @@ void native_document::layout_children(dom_node& parent)
         }
         resolve_flex_shrink(line_items, overflow);
     }
-    for (const auto& line : wrapped_flex_lines) {
+    for (auto& line : wrapped_flex_lines) {
         resolve_flex_shrink(
             line.items,
             std::max(0.0F, line.outer_main_size - main_available));
@@ -3266,6 +3323,10 @@ void native_document::layout_children(dom_node& parent)
         auto line_grow = 0.0F;
         for (const auto* child : line.items) {
             line_grow += std::max(0.0F, child->style.flex_grow);
+        }
+        if (parent.style.justify_content == justify_mode::space_between
+            && line_grow == 0 && automatic_main_margin_count == 0 && line.items.size() > 1) {
+            line.justify_gap = line_free / static_cast<float>(line.items.size() - 1);
         }
         if (line_free > 0.001F && line_grow > 0.0F) {
             for (const auto* child : line.items) {
@@ -3657,6 +3718,10 @@ void native_document::layout_children(dom_node& parent)
                     wrapped_line_cross_size = 0.0F;
                 }
                 if (placed_in_wrapped_line > 0U) cursor += main_gap;
+                if (parent.style.justify_content == justify_mode::space_between
+                    && line_index < wrapped_flex_lines.size()) {
+                    justify_gap = wrapped_flex_lines[line_index].justify_gap;
+                }
             }
             const auto margin_left = child->style.margin_left_auto
                 ? automatic_margin_share
@@ -3704,7 +3769,9 @@ void native_document::layout_children(dom_node& parent)
                     || parent.used_height_is_definite
                     || is_specified(parent.style.height));
             const auto available_line_cross_size = wrapped_has_definite_cross_size
-                ? stretched_wrapped_line_cross_size : content.height;
+                ? stretched_wrapped_line_cross_size
+                : active_wrapped_line < wrapped_flex_lines.size()
+                    ? wrapped_flex_lines[active_wrapped_line].cross_size : content.height;
             // flex-basis sizes the main axis only. In a row it must not leak
             // into the cross-axis height (for example, an 80px watchlist
             // column basis inside a 31px-tall row).
@@ -3772,6 +3839,11 @@ void native_document::layout_children(dom_node& parent)
                 y,
                 width,
                 height};
+            if (inline_flow && padded_inline_text(*child)) {
+                assigned.height = intrinsic_height;
+                assigned.y -= resolve_vertical_padding(
+                    *child, child->style.padding_top, content.height, 0);
+            }
             cursor += margin_left + width + margin_right + justify_gap;
             if (flex_container && parent.style.flex_wrap) ++placed_in_wrapped_line;
         } else {
@@ -3836,7 +3908,11 @@ void native_document::layout_children(dom_node& parent)
             const auto intrinsic_width = intrinsic_size(*child, true, content.width);
             auto width = is_specified(child->style.width)
                 ? outer_authored_size(*child, true, content.width)
-                : !flex_container && is_table_container(child->style.display)
+                : !flex_container && child->tag == "svg" && intrinsic_width > 0
+                    && child->attributes.contains("width")
+                    ? outer_specified_size(*child, true, parse_length(child->attributes.at("width")), content.width)
+                : !flex_container && (is_table_container(child->style.display)
+                    || child->style.display == display_mode::inline_block)
                     ? std::min(
                         std::max(0.0F, content.width - margin_left - margin_right),
                         intrinsic_width)
@@ -4151,7 +4227,7 @@ void native_document::layout_children(dom_node& parent)
                 return participates_in_flow(child) && child->visible
                     && child->style.display == display_mode::inline_block;
             });
-        if (has_atomic_inline) {
+        if (has_atomic_inline || parent.tag == "#anonymous-block") {
             // Inline-level boxes share an alphabetic baseline by default.
             // Atomic inline boxes without an in-flow line box synthesize that
             // baseline at their bottom margin edge; this is the browser rule
@@ -4261,7 +4337,9 @@ void native_document::layout_children(dom_node& parent)
     parent.scroll_content_width = horizontal
         ? std::max(
             content.width,
-            std::max(cursor, maximum_flow_right - content.x))
+            // The final cursor includes the gap reserved for a hypothetical
+            // next item. Only gaps between items contribute to scrollWidth.
+            std::max(cursor - justify_gap, maximum_flow_right - content.x))
         : std::max(content.width, maximum_flow_right - content.x);
     parent.scroll_content_height = horizontal
         ? std::max(
@@ -4744,7 +4822,11 @@ float native_document::compute_intrinsic_size(
 #endif
         const auto font_size = resolved_font_size(node);
         if (!horizontal) {
-            return constrain(resolved_line_height(node, font_size) + padding);
+            // The native menu button uses the font's natural line rather
+            // than an inherited paragraph line-height.
+            const auto metrics = measure_text("Hg", node);
+            const auto natural = std::ceil(metrics.ascent) + std::ceil(metrics.descent);
+            return constrain((natural > 0 ? natural + 1 : font_size * 1.125F) + padding);
         }
         auto widest_label = 0.0F;
 #if defined(WEBSCENE_NATIVE_ENGINE_INTRINSIC_SCRATCH_CONTROL)
@@ -4758,9 +4840,9 @@ float native_document::compute_intrinsic_size(
                 widest_label,
                 measure_text_width(option_label(*option), node));
         }
-        // Reserve a compact native disclosure affordance in addition to the
-        // widest option. This state exists only for an actual SELECT element.
-        return constrain(widest_label + font_size * 1.75F + padding);
+        // A collapsed menu reserves a fixed disclosure button independent
+        // of the label font. Round up so the widest option fits.
+        return constrain(std::ceil(widest_label) + 20.0F + padding);
     }
     if (node.tag == "input") {
 #if defined(WEBSCENE_NATIVE_ENGINE_INTRINSIC_SIZE_BRANCH_BENCHMARK)
@@ -4802,7 +4884,16 @@ float native_document::compute_intrinsic_size(
         // replaced-element contribution must survive that measurement pass.
         // Portaled time controls rely on this before a max-width cap is
         // applied to the wrapper and used to size its portaled listbox.
-        return constrain(columns * measure_text_width("0", node) + padding);
+        const auto run = measure_run("0", resolved_font_family(node), font_size,
+            resolved_font_weight(node), resolved_letter_spacing(node), resolved_word_spacing(node));
+        const auto average = run.average_character_width;
+        const auto maximum = run.maximum_character_width;
+        // Reserve room for a wide glyph alongside average-width characters.
+        // Old shapers and fonts without usable metrics keep the fallback.
+        if (std::isfinite(average) && average > 0 && std::isfinite(maximum) && maximum >= average) {
+            return constrain(std::ceil((columns - 1) * average) + std::round(maximum) + padding);
+        }
+        return constrain(columns * run.text.advance_width + padding);
     }
     if (node.tag == "img" && node.replaced_image().complete) {
         const auto& image = node.replaced_image();
@@ -5111,16 +5202,37 @@ float native_document::compute_intrinsic_size(
             || inline_flow;
         float result = 0;
         size_t accumulated_children = 0U;
+        float inline_run = 0;
         for (const auto* child : intrinsic_items) {
             if (child->style.display == display_mode::none
                 || is_out_of_flow(child->style.position)
                 || (flex_container && is_collapsible_whitespace_text(*child))) continue;
+            if (!horizontal && inline_flow && padded_inline_text(*child)) {
+                const auto strut = resolved_line_height(node, resolved_font_size(node));
+                const auto line = resolved_line_height(*child, resolved_font_size(*child));
+                result = std::max({result, strut, line});
+                continue;
+            }
             const auto child_size = intrinsic_size(*child, horizontal, available);
             const auto child_margin = horizontal
                 ? resolve_length(*child, child->style.margin_left, available, 0)
                     + resolve_length(*child, child->style.margin_right, available, 0)
                 : resolve_length(*child, child->style.margin_top, available, 0)
                     + resolve_length(*child, child->style.margin_bottom, available, 0);
+            if (!inline_flow && node.style.display == display_mode::block
+                && is_inline_level(child->style.display)
+                && !inline_item_contains_block_box(child)) {
+                if (horizontal) {
+                    inline_run += child_size + child_margin;
+                    result = std::max(result, inline_run);
+                } else {
+                    const auto height = std::max(inline_run, child_size + child_margin);
+                    result += height - inline_run;
+                    inline_run = height;
+                }
+                continue;
+            }
+            inline_run = 0;
             const auto accumulates = horizontal == children_horizontal;
             if (accumulates && flex_container && accumulated_children > 0U) {
                 result += resolve_length(
@@ -5319,7 +5431,9 @@ void native_document::layout_child(
     const auto table_track_sized = is_table_row_group(child.style.display)
         || child.style.display == display_mode::table_row
         || child.style.display == display_mode::table_cell;
-    if (automatic_height && !child.style.content_visibility_hidden
+    // SVG graphics use their own coordinate space. A path has no CSS
+    // block height and must not collapse its enclosing SVG viewport.
+    if (automatic_height && child.tag != "svg" && !child.style.content_visibility_hidden
         && !constrained_overflow_height && !constrained_column_flex_item
         && !table_track_sized && !composed_children(child).empty()) {
         auto content_bottom = child.layout.y;
@@ -5368,7 +5482,21 @@ void native_document::layout_child(
         // replaced content whose used height shrinks after resolving its width.
         // Keeping the provisional intrinsic height leaves a native-size blank
         // area below responsive video and pushes following controls offscreen.
-        const auto recompute_auto_block = child.style.display == display_mode::block
+        // The provisional intrinsic height stacks grid children vertically.
+        // Once auto rows have been placed, use their actual bottom edge. Keep
+        // explicitly sized tracks, which can include empty rows, intact.
+        const auto auto_rows = is_grid_container(child.style.display)
+            && child.style.grid().template_rows.empty()
+            && child.style.grid().template_area_row_count == 0;
+        // A stretched row item can have an auto-height parent. The item
+        // still fills the measured line even when percentages stay indefinite.
+        const auto row_stretch = parent != nullptr && is_flex_container(parent->style.display)
+            && parent->style.direction == flex_direction::row
+            && !child.style.margin_top_auto && !child.style.margin_bottom_auto
+            && (child.style.align_self_specified ? child.style.align_self
+                : parent->style.align_items) == align_mode::stretch;
+        const auto recompute_auto_block = !row_stretch
+            && (child.style.display == display_mode::block || auto_rows)
             && !has_visible_text(child.text_content)
             && !pseudo_generates_box(child.style.before_pseudo())
             && !pseudo_generates_box(child.style.after_pseudo());

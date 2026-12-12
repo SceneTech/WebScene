@@ -47,7 +47,7 @@ inline bool has_multiple_grid_columns(std::string_view value)
 }
 
 inline std::vector<node_style::grid_data::track> parse_simple_grid_tracks(
-    const std::string& value)
+    const std::string& value, bool allow_repeat = true)
 {
     using grid_track = node_style::grid_data::track;
     const auto trim = [](std::string_view input) {
@@ -144,7 +144,28 @@ inline std::vector<node_style::grid_data::track> parse_simple_grid_tracks(
     for (auto token : tokens) {
         token = trim(token);
         if (token.empty() || token.front() == '[') continue;
-        if (token == "none" || token.starts_with("repeat(")) return {};
+        constexpr size_t max_tracks = 1000;
+        if (token == "none" || tracks.size() >= max_tracks) return {};
+        if (token.starts_with("repeat(")) {
+            // Fixed repetition may span several tracks. CSS forbids nested
+            // repeat(), and auto-fill/auto-fit are resolved at layout time.
+            if (!allow_repeat || !token.ends_with(')')) return {};
+            const auto body = token.substr(7U, token.size() - 8U);
+            const auto comma = body.find(',');
+            if (comma == std::string_view::npos) return {};
+            const auto number = trim(body.substr(0, comma));
+            if (number.empty()) return {};
+            size_t count = 0;
+            const auto end = number.data() + number.size();
+            const auto result = std::from_chars(number.data(), end, count);
+            if (result.ec != std::errc{} || result.ptr != end || count == 0) return {};
+            const auto group = parse_simple_grid_tracks(std::string(body.substr(comma + 1U)), false);
+            if (group.empty() || count > (max_tracks - tracks.size()) / group.size()) return {};
+            for (size_t i = 0; i < count; ++i) {
+                tracks.insert(tracks.end(), group.begin(), group.end());
+            }
+            continue;
+        }
         const auto parsed = parse_track(token);
         if (!parsed.has_value()) return {};
         tracks.push_back(*parsed);
@@ -459,8 +480,15 @@ bool apply_grid_value(dom_node& node,const std::string& name,const std::string& 
                 : std::string_view(value).substr(first, last - first + 1U);
             grid.subgrid_columns = trimmed == "subgrid"
                 || trimmed.starts_with("subgrid ");
-            grid.auto_repeat_columns = trimmed.starts_with("repeat(auto-fill,")
-                || trimmed.starts_with("repeat(auto-fit,");
+            const auto repeat_comma = trimmed.find(',');
+            auto repeat_mode = trimmed.starts_with("repeat(") && trimmed.ends_with(')')
+                && repeat_comma != std::string_view::npos
+                ? trimmed.substr(7U, repeat_comma - 7U) : std::string_view{};
+            while (!repeat_mode.empty() && std::isspace(static_cast<unsigned char>(repeat_mode.front())))
+                repeat_mode.remove_prefix(1);
+            while (!repeat_mode.empty() && std::isspace(static_cast<unsigned char>(repeat_mode.back())))
+                repeat_mode.remove_suffix(1);
+            grid.auto_repeat_columns = repeat_mode == "auto-fill" || repeat_mode == "auto-fit";
             grid.template_columns = grid.subgrid_columns
                 ? std::vector<node_style::grid_data::track>{}
                 : parse_simple_grid_tracks(value);
@@ -606,6 +634,25 @@ bool apply_flex_value(dom_node& node,const std::string& name,const std::string& 
                 std::string shrink_value;
                 std::string basis_value;
                 stream >> grow_value >> shrink_value >> basis_value;
+                // Numeric flex shorthands expand to a zero percent basis.
+                // Otherwise large labels consume their intrinsic width before
+                // free space is distributed and compress adjacent controls.
+                const auto is_factor = [](const std::string& token) {
+                    char* end = nullptr;
+                    const float factor = std::strtof(token.c_str(), &end);
+                    return !token.empty() && end == token.c_str() + token.size()
+                        && factor >= 0.0F && std::isfinite(factor);
+                };
+                if (grow_value == "auto" || grow_value == "initial") {
+                    basis_value = "auto";
+                } else if (is_factor(grow_value) && basis_value.empty()) {
+                    if (shrink_value.empty() || is_factor(shrink_value)) {
+                        basis_value = "0%";
+                    } else {
+                        basis_value = shrink_value;
+                        shrink_value.clear();
+                    }
+                }
                 if (!is_inline(inline_flex_grow) && !grow_value.empty()) {
                     node.style.flex_grow = grow_value == "auto" ? 1.0F
                         : std::max(0.0F, std::strtof(grow_value.c_str(), nullptr));

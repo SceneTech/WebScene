@@ -2,6 +2,7 @@
 #include "webscene_css_anchor_values.h"
 #include "webscene_css_property_mask.h"
 #include "webscene_css_variables.h"
+#include "webscene_css_text_values.h"
 #include "webscene_css_visibility_values.h"
 #include "webscene_native_style_defaults.h"
 #include "webscene_shadow_value.h"
@@ -93,6 +94,18 @@ inline void reset_cascaded_style(dom_node& node,
             node.style.margin_top_auto = false;
             node.style.margin_right_auto = false;
             node.style.margin_bottom_auto = false;
+            // UA margins have lower priority than either stylesheet or inline
+            // declarations. Keep the paragraph unit relative to its final font.
+            if (node.tag == "p") {
+                node.style.margin_top = node.style.margin_bottom = {1, length_unit::em};
+            } else if (node.tag == "input") {
+                const auto type = node.attributes.find("type");
+                if (type != node.attributes.end() && (type->second == "checkbox" || type->second == "radio")) {
+                    node.style.margin_left = {type->second == "radio" ? 5.0F : 4.0F, length_unit::pixels};
+                    node.style.margin_top = node.style.margin_right = {3, length_unit::pixels};
+                    node.style.margin_bottom = {type->second == "radio" ? 0.0F : 3.0F, length_unit::pixels};
+                }
+            }
             // Rebuild from authored inline values, not a previous computed
             // value that may have been replaced by an important stylesheet.
             for (const auto important : {false, true}) {
@@ -118,6 +131,14 @@ inline void reset_cascaded_style(dom_node& node,
             node.style.border_top_current_color = true;
             node.style.border_right_current_color = true;
             node.style.border_bottom_current_color = true;
+            if (node.tag == "select") {
+                node.style.border_left_width = node.style.border_right_width =
+                    node.style.border_top_width = node.style.border_bottom_width = {1, length_unit::pixels};
+                node.style.border_left_current_color = node.style.border_right_current_color =
+                    node.style.border_top_current_color = node.style.border_bottom_current_color = false;
+                node.style.border_left_rgba = node.style.border_right_rgba =
+                    node.style.border_top_rgba = node.style.border_bottom_rgba = 0x767676FFU;
+            }
         }
         node.style.outline_width = {};
         node.style.outline_rgba = 0;
@@ -190,7 +211,9 @@ inline void reset_cascaded_style(dom_node& node,
             shadow_value_builder::clear(node.style);
         }
         if ((node.style.inline_property_mask & inline_background) == 0U) {
-            node.style.background_rgba = 0;
+            // UA dialog surfaces must occlude the backdrop, even when the
+            // author supplies only a border, corner radius or shadow.
+            node.style.background_rgba = node.tag == "dialog" ? 0xFFFFFFFFU : 0U;
             node.style.background_current_color = false;
         }
         if ((node.style.inline_property_mask & inline_background_image) == 0U) {
@@ -207,7 +230,15 @@ inline void reset_cascaded_style(dom_node& node,
         }
         if ((node.style.inline_property_mask & inline_opacity) == 0U) node.style.opacity = 1;
         if ((node.style.inline_property_mask & inline_color) == 0U) node.style.foreground_rgba = 0;
-        if ((node.style.inline_property_mask & inline_font_size) == 0U) node.style.font_size = -1;
+        if ((node.style.inline_property_mask & inline_font_size) == 0U) {
+            node.style.font_size = -1;
+            if (node.tag.size() == 2 && node.tag[0] == 'h' && node.tag[1] >= '1' && node.tag[1] <= '6') {
+                constexpr float scale[] = {2.0F, 1.5F, 1.17F, 1.0F, 0.83F, 0.67F};
+                node.style.font_size = inherited_font_size(node) * scale[node.tag[1] - '1'];
+            } else if (node.tag == "small") {
+                node.style.font_size = inherited_font_size(node) * (5.0F / 6.0F);
+            }
+        }
         bool restore_inline_anchor_functions = false;
         if (auto* textual = node.style.mutable_textual_if_present();
             textual != nullptr) {
@@ -264,10 +295,32 @@ inline void reset_cascaded_style(dom_node& node,
                 }
             }
         }
-        if ((node.style.inline_property_mask & inline_font_weight) == 0U) node.style.font_weight = 0;
+        // Seed HTML defaults before author rules. Do this on every reset so
+        // removing a class restores the defaults without changing inline styles.
+        if (node.tag == "button" && (node.style.inline_property_mask & inline_text_align) == 0U) {
+            node.style.mutable_textual().text_align = "center";
+        }
+        if ((node.style.inline_property_mask & inline_font_weight) == 0U) {
+            const bool heading = node.tag.size() == 2 && node.tag[0] == 'h'
+                && node.tag[1] >= '1' && node.tag[1] <= '6';
+            node.style.font_weight = heading ? 700 : 0;
+            if (node.tag == "b" || node.tag == "strong") {
+                int weight = 400;
+                for (auto* parent = node.parent; parent; parent = parent->parent) {
+                    if (parent->style.font_weight > 0) {
+                        weight = parent->style.font_weight;
+                        break;
+                    }
+                }
+                node.style.font_weight = weight < 350 ? 400 : weight < 550 ? 700 : std::max(weight, 900);
+            }
+        }
         node.style.isolation_stacking_context = false;
         node.style.will_change_stacking_context = false;
-        if ((node.style.inline_property_mask & inline_line_height) == 0U) node.style.line_height = -1;
+        if ((node.style.inline_property_mask & inline_line_height) == 0U) {
+            // SELECT uses the UA normal line box unless explicitly overridden.
+            node.style.line_height = node.tag == "select" ? -2.0F : -1.0F;
+        }
         if ((node.style.inline_property_mask & inline_letter_spacing) == 0U) {
             node.style.letter_spacing = 0;
             node.style.letter_spacing_specified = false;

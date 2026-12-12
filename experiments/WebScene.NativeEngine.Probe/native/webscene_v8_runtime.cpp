@@ -5351,7 +5351,6 @@ struct v8_dom_runtime::implementation final {
         install_worker_constructor(local_context);
         install_clipboard_api(local_context);
         install_drag_data_transfer_api(local_context);
-        install_file_system_access_api(local_context);
         install_websocket_globals(local_context);
         install_editor_web_platform_globals(local_context);
         install_message_channel(local_context);
@@ -5361,6 +5360,8 @@ struct v8_dom_runtime::implementation final {
         install_custom_elements_platform(local_context);
         local_context->Global()->Set(local_context,js_string(isolate,"__webSceneRevokeObjectUrl"),v8::Function::New(local_context,revoke_object_url).ToLocalChecked()).Check();
         install_fetch_globals(local_context);
+        // FileSystemWritableFileStream inherits WritableStream from the fetch bootstrap.
+        install_file_system_access_api(local_context);
         install_intersection_observer_polyfill(local_context);
         install_web_api_compatibility(local_context);
         install_web_animations_api(local_context);

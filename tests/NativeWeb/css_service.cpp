@@ -874,6 +874,186 @@ int main(int argc,char** argv) {
        reset_node.style.row_gap.value!=7 || reset_node.style.column_gap.value!=11) return 93;
     apply_box("width","unset");
     if(reset_node.style.width.value==640 || apply_box("unknown-property","1px")) return 94;
+    {
+        using webscene_native::css::parse_simple_grid_tracks;
+        const auto tracks = parse_simple_grid_tracks("20px repeat(2, 1fr minmax(0, 2fr)) 10px");
+        if (tracks.size() != 6 || tracks[1].fraction != 1 || tracks[4].fraction != 2 ||
+            !parse_simple_grid_tracks("repeat(2,repeat(2,1fr))").empty() ||
+            !parse_simple_grid_tracks("repeat(0,1fr)").empty() ||
+            !parse_simple_grid_tracks("repeat(1000000000,1fr)").empty()) return 211;
+        webscene_native::native_document doc;
+        auto& root = doc.create_element("div");
+        doc.append_child(doc.body(), root);
+        root.style.display = webscene_native::display_mode::grid;
+        root.style.column_gap = {12, webscene_native::length_unit::pixels};
+        std::array<webscene_native::dom_node*, 6> tiles{};
+        for (auto& tile : tiles) {
+            tile = &doc.create_element("div");
+            tile->style.height = {72, webscene_native::length_unit::pixels};
+            doc.append_child(root, *tile);
+        }
+        for (const auto* rule : {"repeat(3, 1fr)", "repeat(auto-fit, minmax(145px, 1fr))",
+                                 "repeat( auto-fill , minmax(145px, 1fr))"}) {
+            webscene_native::css::property_result result;
+            if (!webscene_native::css::apply_grid_value(root, "grid-template-columns",
+                    rule, result, [](uint64_t) { return false; })) return 212;
+            doc.layout(552, 360);
+            if (std::abs(root.layout.height - 144) > .1f) return 217;
+            if (std::abs(tiles[0]->layout.width - 176) > .1f ||
+                std::abs(tiles[2]->layout.x - 376) > .1f ||
+                std::abs(tiles[3]->layout.x) > .1f) return 213;
+            doc.layout(350, 360);
+            if (root.style.grid().auto_repeat_columns && (std::abs(tiles[0]->layout.width - 169) > .1f ||
+                std::abs(tiles[2]->layout.x) > .1f)) return 214;
+        }
+    }
+    {
+        webscene_native::native_document doc;
+        auto& html = doc.create_element("html");
+        auto& body = doc.create_element("body");
+        doc.append_child(doc.body(), html);
+        doc.append_child(html, body);
+        body.style.height = {40, webscene_native::length_unit::pixels};
+        body.style.background_rgba = 0xC0FFEEFFU;
+        std::vector<webscene_scene_command> commands;
+        std::vector<webscene_scene_string> strings;
+        std::vector<char> bytes;
+        doc.layout(400, 300);
+        doc.build_scene(commands, strings, bytes);
+        if (commands.empty() || commands.front().rgba != 0xC0FFEEFFU ||
+            commands.front().height != 300 || body.layout.height != 40) return 218;
+        html.style.background_rgba = 0xFFCC00FFU;
+        doc.build_scene(commands, strings, bytes);
+        if (commands.front().rgba != 0xFFCC00FFU) return 219;
+    }
+    {
+        using namespace webscene_native;
+        native_document doc;
+        auto& label = doc.create_element("div");
+        const auto flex = [&](const char* value) {
+            return css::apply_flex_value(label, "flex", value, [](uint64_t) { return false; });
+        };
+        if (!flex("1") || label.style.flex_basis.unit != length_unit::percent ||
+            label.style.flex_basis.value != 0 || label.style.flex_grow != 1) return 231;
+        if (!flex("2 3") || label.style.flex_basis.unit != length_unit::percent ||
+            label.style.flex_shrink != 3 || label.style.flex_grow != 2) return 232;
+        if (!flex("2 35px") || label.style.flex_basis.unit != length_unit::pixels ||
+            label.style.flex_basis.value != 35 || label.style.flex_shrink != 1) return 233;
+        if (!flex("auto") || label.style.flex_basis.unit != length_unit::automatic) return 234;
+        if (css::normalize_effect_value("stroke-dasharray", "4px, 2 3%") != "4px, 2 3%" ||
+            css::normalize_effect_value("stroke-dasharray", "3,") ||
+            css::normalize_effect_value("stroke-dasharray", "3 -2") ||
+            css::normalize_effect_value("text-overflow", "initial") != "clip" ||
+            css::normalize_effect_value("text-overflow", "ellipsis") != "ellipsis" ||
+            css::normalize_effect_value("text-overflow", "none")) return 235;
+        auto& radio = doc.create_element("input");
+        radio.attributes["type"] = "radio";
+        radio.attributes["checked"] = "";
+        radio.style.width = radio.style.height = {20, length_unit::pixels};
+        radio.style.mutable_textual().accent_color = "#167252";
+        doc.append_child(doc.body(), radio);
+        std::vector<webscene_scene_command> commands;
+        std::vector<webscene_scene_string> strings;
+        std::vector<char> bytes;
+        doc.layout(400, 300);
+        doc.build_scene(commands, strings, bytes);
+        if (std::none_of(commands.begin(), commands.end(), [&](const auto& c) {
+            return c.node_id == radio.id && c.rgba == 0x167252FFU &&
+                c.width == 12 && c.radius_top_left == 6;
+        })) return 236;
+        auto& checkbox = doc.create_element("input");
+        checkbox.attributes["type"] = "checkbox";
+        checkbox.style.width = checkbox.style.height = {20, length_unit::pixels};
+        checkbox.style.mutable_textual().accent_color = "#167252";
+        doc.append_child(doc.body(), checkbox);
+        const auto mark_count = [&](bool checked, bool mixed) {
+            auto& state = checkbox.mutable_form_control();
+            state.checkedness_initialized = true;
+            state.checkedness = checked;
+            state.indeterminate = mixed;
+            commands.clear();
+            strings.clear();
+            bytes.clear();
+            doc.layout(400, 300);
+            doc.build_scene(commands, strings, bytes);
+            bool filled = false;
+            int lines = 0;
+            for (const auto& c : commands) {
+                if (c.node_id != checkbox.id) continue;
+                if (c.kind == 10 && c.rgba == 0x167252FFU) filled = true;
+                if (c.kind == 14 && filled && c.rgba == 0xFFFFFFFFU) ++lines;
+            }
+            return lines;
+        };
+        if (mark_count(true, false) != 2 || mark_count(false, true) != 1 ||
+            mark_count(false, false) != 0) return 239;
+    }
+    {
+        using namespace webscene_native;
+        // A host implementing the original callback may return only the
+        // width of "0". Newer hosts can supply font-wide metrics as well.
+        const auto shape = [](void* data, const char*, size_t, const char*, size_t,
+                float, int32_t, float, float, webscene_text_metrics* result) -> uint8_t {
+            result->advance_width = 9;
+            result->ascent = 10;
+            result->descent = 3;
+            if (*static_cast<bool*>(data) && result->struct_size >= sizeof(webscene_text_metrics_with_font)) {
+                auto* run = reinterpret_cast<webscene_text_metrics_with_font*>(result);
+                run->average_character_width = 7.25F;
+                run->maximum_character_width = 30;
+            }
+            return 1;
+        };
+        for (bool extended : {false, true}) {
+            native_document doc(shape, &extended);
+            auto& field = doc.create_element("input");
+            field.attributes["type"] = "search";
+            field.style.display = display_mode::inline_block;
+            doc.append_child(doc.body(), field);
+            doc.layout(600, 200);
+            if (field.layout.width != (extended ? 168 : 180)) return 240;
+        }
+    }
+    {
+        using namespace webscene_native;
+        native_document doc;
+        auto& label = doc.create_element("div");
+        label.style.overflow_x = overflow_mode::hidden;
+        label.style.mutable_textual().white_space = "nowrap";
+        label.style.mutable_textual().effect_values["text-overflow"] = "ellipsis";
+        doc.append_child(doc.body(), label);
+        auto& text = doc.create_node(dom_node_kind::text, "#text");
+        const auto original = std::string("Research and development notes 2026.pdf");
+        text.text_content = original;
+        text.style.display = display_mode::inline_flow;
+        doc.append_child(label, text);
+        const auto paint = [&](float width) {
+            std::vector<webscene_scene_command> commands;
+            std::vector<webscene_scene_string> strings;
+            std::vector<char> bytes;
+            doc.layout(width, 120);
+            doc.build_scene(commands, strings, bytes);
+            return std::string(bytes.begin(), bytes.end());
+        };
+        if (paint(100).find("\xe2\x80\xa6") == std::string::npos ||
+            text.text_content != original || paint(900).find(original) == std::string::npos)
+            return 237;
+    }
+    {
+        using namespace webscene_native;
+        native_document doc;
+        auto& svg = doc.create_element("svg");
+        svg.style.display = display_mode::block;
+        svg.attributes["width"] = "260";
+        svg.attributes["height"] = "110";
+        doc.append_child(doc.body(), svg);
+        doc.append_child(svg, doc.create_element("path"));
+        auto& caption = doc.create_element("div");
+        doc.append_child(doc.body(), caption);
+        doc.layout(400, 300);
+        if (svg.layout.width != 260 || svg.layout.height != 110 ||
+            caption.layout.y < svg.layout.y + 110) return 238;
+    }
     webscene_native::native_document grid_document;
     auto& grid_root=grid_document.body();
     grid_root.style.display=webscene_native::display_mode::grid;
@@ -943,6 +1123,12 @@ int main(int argc,char** argv) {
     if(flexible_column.style.background_image().size_y!="auto") return 107;
     paint("background-image","linear-gradient(red, blue)");
     if(image_loads!=1 || !flexible_column.style.background_image().image_markup.empty()) return 105;
+    for (const auto* property : {"background", "background-image"}) {
+        const auto* gradient = "conic-gradient(from 90deg, red 0% 50%, blue 50%)";
+        paint(property,gradient);
+        if (grid_result.classification!="supported" ||
+            flexible_column.style.background_image().image_value!=gradient || image_loads!=1) return 227;
+    }
     paint("background-image","url(missing.svg)");
     if(grid_result.classification!="unsupported" || !flexible_column.style.background_image().image_markup.empty()) return 106;
     webscene_native::native_document hit_document;
@@ -1020,7 +1206,94 @@ int main(int argc,char** argv) {
     styled_document.layout(500,200);
     if(std::abs(view.layout.width-300)>.1f || std::abs(child_a.layout.width-150)>.1f ||
        std::abs(child_b.layout.width-150)>.1f) return 121;
+    {
+        using namespace webscene_native;
+        native_document mixed;
+        auto& card=mixed.create_element("div");
+        mixed.append_child(mixed.body(),card);
+        auto& title=mixed.create_element("div");
+        title.style.height={20,length_unit::pixels};
+        mixed.append_child(card,title);
+        auto& count=mixed.create_element("strong");
+        auto& trend=mixed.create_element("small");
+        for(auto* item:{&count,&trend}) {
+            item->style.display=display_mode::inline_flow;
+            auto& text=mixed.create_node(dom_node_kind::text,"#text");
+            text.text_content="42";
+            text.style.display=display_mode::inline_flow;
+            mixed.append_child(*item,text);
+            mixed.append_child(card,*item);
+        }
+        trend.style.margin_left={10,length_unit::pixels};
+        mixed.layout(500,200);
+        if(count.parent!=&card || trend.parent!=&card || card.children.size()!=3 ||
+            std::abs(count.layout.y-trend.layout.y)>.1f ||
+            std::abs(trend.layout.x-count.layout.x-count.layout.width-10)>.1f ||
+            count.layout.y<title.layout.y+19.9f) return 228;
+
+        native_document flex;
+        auto& filters=flex.create_element("div");
+        filters.style.display=display_mode::flex;
+        filters.style.flex_wrap=true;
+        filters.style.justify_content=justify_mode::space_between;
+        filters.style.align_items=align_mode::center;
+        filters.style.width={300,length_unit::pixels};
+        flex.append_child(flex.body(),filters);
+        for(int i=0;i<3;i++) {
+            auto& item=flex.create_element("div");
+            item.style.width={i==0 ? 300.f : 100.f,length_unit::pixels};
+            item.style.height={i==1 ? 20.f : 40.f,length_unit::pixels};
+            flex.append_child(filters,item);
+        }
+        flex.layout(500,200);
+        const auto& left=filters.children[1]->layout;
+        const auto& right=filters.children[2]->layout;
+        if(std::abs(right.x-left.x-200)>.1f || std::abs(left.y-right.y-10)>.1f) return 229;
+        if(std::abs(filters.scroll_content_width-300)>.1f) return 230;
+    }
     std::unordered_map<std::string,std::string> variable_root;
+    {
+        auto& paragraph=styled_document.create_element("p");
+        webscene_native::css::reset_cascaded_style(paragraph,variable_root);
+        if(paragraph.style.margin_top.unit!=webscene_native::length_unit::em ||
+            paragraph.style.margin_bottom.value!=1) return 223;
+        auto& checkbox=styled_document.create_element("input");
+        checkbox.attributes["type"]="checkbox";
+        webscene_native::css::reset_cascaded_style(checkbox,variable_root);
+        if(checkbox.style.margin_left.value!=4 || checkbox.style.margin_bottom.value!=3) return 224;
+        checkbox.attributes["type"]="text";
+        webscene_native::css::reset_cascaded_style(checkbox,variable_root);
+        if(checkbox.style.margin_left.value!=0 || checkbox.style.margin_top.value!=0) return 225;
+        auto& select=styled_document.create_element("select");
+        webscene_native::css::reset_cascaded_style(select,variable_root);
+        if(select.style.line_height!=-2 || select.style.border_top_width.value!=1) return 226;
+        auto& dialog=styled_document.create_element("dialog");
+        auto& heading=styled_document.create_element("h2");
+        styled_document.append_child(dialog,heading);
+        webscene_native::css::reset_cascaded_style(dialog,variable_root);
+        dialog.style.font_size=16;
+        webscene_native::css::reset_cascaded_style(heading,variable_root);
+        if(dialog.style.background_rgba!=0xFFFFFFFFU || heading.style.font_size!=24) return 221;
+        dialog.style.inline_property_mask=property_mask("background");
+        dialog.style.background_rgba=0;
+        webscene_native::css::reset_cascaded_style(dialog,variable_root);
+        if(dialog.style.background_rgba!=0) return 222;
+        auto& title=styled_document.create_element("h1");
+        auto& emphasis=styled_document.create_element("strong");
+        auto& toggle=styled_document.create_element("button");
+        webscene_native::css::reset_cascaded_style(title,variable_root);
+        webscene_native::css::reset_cascaded_style(emphasis,variable_root);
+        webscene_native::css::reset_cascaded_style(toggle,variable_root);
+        if(title.style.font_weight!=700 || emphasis.style.font_weight!=700 ||
+           toggle.style.textual().text_align!="center") return 211;
+        title.style.font_weight=400;
+        title.style.inline_property_mask=property_mask("font-weight");
+        toggle.style.mutable_textual().text_align="left";
+        toggle.style.inline_property_mask=property_mask("text-align");
+        webscene_native::css::reset_cascaded_style(title,variable_root);
+        webscene_native::css::reset_cascaded_style(toggle,variable_root);
+        if(title.style.font_weight!=400 || toggle.style.textual().text_align!="left") return 212;
+    }
     const auto declare=[&](const std::string& name,const std::string& value,bool important=false) {
         webscene_native::css::property_result result;
         webscene_native::css::apply_declaration(styled_document,view,{name,value,important},variable_root,

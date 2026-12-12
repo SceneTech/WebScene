@@ -258,11 +258,13 @@ fn http_cache_metadata(
     }
 }
 
+type PendingCopy = (ResourceRequest, CacheValidators, Vec<u8>);
+
 pub(crate) struct Resources {
     pub loader: Arc<dyn ResourceLoader>,
     // Native makes the size probe and copy in the same call stack. Keep one
     // retry per caller so concurrent fetches can run without sharing responses.
-    pending: Mutex<HashMap<ThreadId, (ResourceRequest, CacheValidators, Vec<u8>)>>,
+    pending: Mutex<HashMap<ThreadId, PendingCopy>>,
 }
 impl Resources {
     pub fn new(loader: Arc<dyn ResourceLoader>) -> Self {

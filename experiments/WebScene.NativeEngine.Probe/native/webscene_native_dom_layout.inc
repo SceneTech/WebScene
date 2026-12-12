@@ -2207,9 +2207,13 @@ void native_document::layout_children(dom_node& parent)
                 ? resolve_length(parent, repeated.minimum, content.width, 0)
                 : resolve_length(parent, repeated.maximum, content.width, 0);
             if (minimum > 0 && content.width > minimum) {
-                const auto count = std::max<size_t>(1U, static_cast<size_t>(
-                    std::floor((content.width + column_gap) / (minimum + column_gap))));
-                effective_columns.assign(count, repeated);
+                // Floor subpixel tracks to 1px for repetition counting and
+                // cap expansion before allocating or converting to size_t.
+                const auto stride = std::max(1.0F, minimum + column_gap);
+                const auto count = std::floor((content.width + column_gap) / stride);
+                if (std::isfinite(count)) {
+                    effective_columns.assign(static_cast<size_t>(std::clamp(count, 1.0F, 1000.0F)), repeated);
+                }
             }
         }
         if (effective_columns.empty() && implicit_column_grid) {

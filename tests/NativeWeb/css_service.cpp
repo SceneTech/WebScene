@@ -874,6 +874,37 @@ int main(int argc,char** argv) {
        reset_node.style.row_gap.value!=7 || reset_node.style.column_gap.value!=11) return 93;
     apply_box("width","unset");
     if(reset_node.style.width.value==640 || apply_box("unknown-property","1px")) return 94;
+    {
+        using webscene_native::css::parse_simple_grid_tracks;
+        const auto tracks = parse_simple_grid_tracks("20px repeat(2, 1fr minmax(0, 2fr)) 10px");
+        if (tracks.size() != 6 || tracks[1].fraction != 1 || tracks[4].fraction != 2 ||
+            !parse_simple_grid_tracks("repeat(2,repeat(2,1fr))").empty() ||
+            !parse_simple_grid_tracks("repeat(0,1fr)").empty() ||
+            !parse_simple_grid_tracks("repeat(1000000000,1fr)").empty()) return 211;
+        webscene_native::native_document doc;
+        auto& root = doc.body();
+        root.style.display = webscene_native::display_mode::grid;
+        root.style.column_gap = {12, webscene_native::length_unit::pixels};
+        std::array<webscene_native::dom_node*, 6> tiles{};
+        for (auto& tile : tiles) {
+            tile = &doc.create_element("div");
+            tile->style.height = {72, webscene_native::length_unit::pixels};
+            doc.append_child(root, *tile);
+        }
+        for (const auto* rule : {"repeat(3, 1fr)", "repeat(auto-fit, minmax(145px, 1fr))",
+                                 "repeat( auto-fill , minmax(145px, 1fr))"}) {
+            webscene_native::css::property_result result;
+            if (!webscene_native::css::apply_grid_value(root, "grid-template-columns",
+                    rule, result, [](uint64_t) { return false; })) return 212;
+            doc.layout(552, 360);
+            if (std::abs(tiles[0]->layout.width - 176) > .1f ||
+                std::abs(tiles[2]->layout.x - 376) > .1f ||
+                std::abs(tiles[3]->layout.x) > .1f) return 213;
+            doc.layout(350, 360);
+            if (root.style.grid().auto_repeat_columns && (std::abs(tiles[0]->layout.width - 169) > .1f ||
+                std::abs(tiles[2]->layout.x) > .1f)) return 214;
+        }
+    }
     webscene_native::native_document grid_document;
     auto& grid_root=grid_document.body();
     grid_root.style.display=webscene_native::display_mode::grid;

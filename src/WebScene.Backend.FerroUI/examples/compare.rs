@@ -67,6 +67,7 @@ fn main() {
     let mut opts =
         RuntimeOptions::new(env::var_os("WEBSCENE_NATIVE_ENGINE_LIBRARY").expect("runtime"));
     opts.capture_console = true;
+    opts.fonts = Arc::new(support::document_fonts(std::str::from_utf8(&source).unwrap()).unwrap());
     opts.resource_loader = Arc::new(Document(source));
     let mut engine = Engine::new(opts).unwrap();
     engine.resize(size.0 as f64, size.1 as f64, 1.).unwrap();

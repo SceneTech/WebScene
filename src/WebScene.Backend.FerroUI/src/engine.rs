@@ -33,6 +33,7 @@ pub struct RuntimeOptions {
     pub cache_directory: Option<PathBuf>,
     pub resource_loader: Arc<dyn ResourceLoader>,
     pub capture_console: bool,
+    pub fonts: Arc<crate::FontSet>,
 }
 impl RuntimeOptions {
     pub fn new(library_path: impl Into<PathBuf>) -> Self {
@@ -41,10 +42,12 @@ impl RuntimeOptions {
             cache_directory: None,
             resource_loader: Arc::new(FileHttpLoader::pooled()),
             capture_console: false,
+            fonts: Arc::default(),
         }
     }
 }
 struct Callbacks {
+    fonts: Arc<crate::FontSet>,
     resources: Resources,
     publication: Arc<ScenePublication>,
 }
@@ -109,6 +112,7 @@ pub(crate) struct SceneMailbox {
 }
 
 struct SceneEndpoint {
+    fonts: Arc<crate::FontSet>,
     api: Arc<RuntimeApi>,
     handle: *mut ffi::webscene_engine,
     clock: Instant,
@@ -182,6 +186,7 @@ impl SceneMailbox {
                 }
             }
         }
+        renderer.fonts = endpoint.fonts.clone();
         let previous = renderer.frame.clone();
         consume_scenes(
             &endpoint.api,
@@ -240,6 +245,7 @@ impl Engine {
             std::fs::create_dir_all(path).map_err(|e| Error(e.to_string()))?;
         }
         let mut callbacks = Box::new(Callbacks {
+            fonts: options.fonts.clone(),
             resources: Resources::new(options.resource_loader.clone()),
             publication: Arc::new(ScenePublication {
                 changed: AtomicBool::new(true),
@@ -281,6 +287,7 @@ impl Engine {
         let mailbox = Arc::new(SceneMailbox {
             publication: callbacks.publication.clone(),
             endpoint: Mutex::new(Some(SceneEndpoint {
+                fonts: options.fonts.clone(),
                 api: api.clone(),
                 handle,
                 clock,
@@ -328,6 +335,7 @@ impl Engine {
         self.check(result)?;
         self.loaded = true;
         self.renderer = Renderer::default();
+        self.renderer.fonts = self.options.fonts.clone();
         self.scene = None;
         self.callbacks
             .publication
@@ -720,7 +728,7 @@ unsafe extern "C" fn load_v3(
     .unwrap_or(0)
 }
 unsafe extern "C" fn measure(
-    _: *mut c_void,
+    user: *mut c_void,
     text: *const c_char,
     len: usize,
     family: *const c_char,
@@ -738,7 +746,11 @@ unsafe extern "C" fn measure(
         if (metrics.struct_size as usize) < size_of::<ffi::webscene_text_metrics>() {
             return 0;
         }
+        let Some(state) = (user as *const Callbacks).as_ref() else {
+            return 0;
+        };
         let p = crate::text::paragraph(
+            &state.fonts,
             utf8(text, len),
             utf8(family, family_len),
             size,

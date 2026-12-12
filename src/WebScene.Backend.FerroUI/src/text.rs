@@ -30,8 +30,48 @@ impl ShapedText {
     }
 }
 
+/// Faces private to one document. Register before creating the engine so that
+/// native layout and the compositor see the same immutable font collection.
+#[derive(Clone, Default)]
+pub struct FontSet {
+    faces: Vec<(String, i32, Typeface)>,
+    generation: u64,
+}
+
+impl FontSet {
+    /// Register trusted font bytes under the family and weight declared in CSS.
+    /// Decoding support depends on the platform's Skia font manager.
+    pub fn register(&mut self, family: &str, weight: i32, data: &[u8]) -> Result<(), crate::Error> {
+        if family.trim().is_empty() || !(1..=1000).contains(&weight) {
+            return Err(crate::Error("Invalid font family or weight".into()));
+        }
+        let face = FontMgr::default()
+            .new_from_bytes(data, None)
+            .ok_or_else(|| crate::Error(format!("Cannot decode font for {family}")))?;
+        self.insert(family, weight, face);
+        Ok(())
+    }
+
+    fn insert(&mut self, family: &str, weight: i32, face: Typeface) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.generation = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.faces.push((family.trim().into(), weight, face));
+    }
+
+    fn lookup(&self, family: &str, weight: i32) -> Option<Typeface> {
+        self.faces
+            .iter()
+            .rev()
+            .filter(|(name, _, _)| name.eq_ignore_ascii_case(family))
+            .min_by_key(|(_, w, _)| weight.abs_diff(*w))
+            .map(|(_, _, face)| face.clone())
+    }
+}
+
 #[derive(Eq, Hash, PartialEq)]
 struct TextKey {
+    fonts: u64,
     text: String,
     family: String,
     size: u32,
@@ -45,6 +85,7 @@ thread_local! {
 }
 
 pub(crate) fn paragraph(
+    fonts: &FontSet,
     text: &str,
     family: &str,
     size: f32,
@@ -54,9 +95,10 @@ pub(crate) fn paragraph(
 ) -> ShapedText {
     // Chart labels repeat across revisions. Limit both the number and size of cached runs.
     if text.len().saturating_add(family.len()) > 512 {
-        return shape_paragraph(text, family, size, weight, letter, word);
+        return shape_paragraph(fonts, text, family, size, weight, letter, word);
     }
     let key = TextKey {
+        fonts: fonts.generation,
         text: text.into(),
         family: family.into(),
         size: size.to_bits(),
@@ -69,7 +111,7 @@ pub(crate) fn paragraph(
         if let Some(shaped) = cache.get(&key) {
             return shaped.clone();
         }
-        let shaped = shape_paragraph(text, family, size, weight, letter, word);
+        let shaped = shape_paragraph(fonts, text, family, size, weight, letter, word);
         if cache.len() >= 1024 {
             cache.clear();
         }
@@ -78,6 +120,7 @@ pub(crate) fn paragraph(
     })
 }
 fn shape_paragraph(
+    fonts: &FontSet,
     text: &str,
     family: &str,
     size: f32,
@@ -97,7 +140,11 @@ fn shape_paragraph(
         .collect();
     let primary = families
         .iter()
-        .find_map(|f| manager.match_family_style(f, style))
+        .find_map(|f| {
+            fonts
+                .lookup(f, weight)
+                .or_else(|| manager.match_family_style(f, style))
+        })
         .or_else(|| manager.match_family_style(generic_family("sans-serif"), style));
     let Some(primary) = primary else {
         return ShapedText {
@@ -127,7 +174,11 @@ fn shape_paragraph(
                 } else {
                     families
                         .iter()
-                        .filter_map(|f| manager.match_family_style(f, style))
+                        .filter_map(|f| {
+                            fonts
+                                .lookup(f, weight)
+                                .or_else(|| manager.match_family_style(f, style))
+                        })
                         .find(|f| f.unichar_to_glyph(ch as i32) != 0)
                         .or_else(|| manager.match_family_style_character("", style, &[], ch as i32))
                         .unwrap_or_else(|| primary.clone())
@@ -340,11 +391,41 @@ mod tests {
     #[test]
     fn shaping_shares_metrics_with_painted_glyphs_and_handles_fallback() {
         let text = "AV e\u{301} שלום 🙂";
-        let normal = paragraph(text, "sans-serif", 24.0, 400, 0.0, 0.0);
-        let spaced = paragraph(text, "sans-serif", 24.0, 400, 2.0, 3.0);
+        let normal = paragraph(&FontSet::default(), text, "sans-serif", 24.0, 400, 0.0, 0.0);
+        let spaced = paragraph(&FontSet::default(), text, "sans-serif", 24.0, 400, 2.0, 3.0);
         assert!(normal.max_intrinsic_width() > 80.0);
         assert!(spaced.max_intrinsic_width() > normal.max_intrinsic_width());
         assert!(normal.height() > 20.0);
         assert!(normal.blob.is_some());
+    }
+}
+
+#[cfg(test)]
+mod private_font_tests {
+    use super::*;
+    #[test]
+    fn font_alias_does_not_leak_between_documents_or_layout_cache_entries() {
+        let measure = |set| {
+            paragraph(
+                set,
+                "iiii WWWW",
+                "WebScenePrivateFace, sans-serif",
+                30.,
+                400,
+                0.,
+                0.,
+            )
+            .width
+        };
+        let empty = FontSet::default();
+        let fallback = measure(&empty);
+        let mut custom = empty.clone();
+        let face = FontMgr::default()
+            .match_family_style(generic_family("monospace"), FontStyle::normal())
+            .unwrap();
+        custom.insert("websceneprivateface", 400, face);
+        assert_ne!(measure(&custom), fallback);
+        assert_eq!(measure(&empty), fallback);
+        assert!(custom.register("Bad", 400, b"invalid font").is_err());
     }
 }

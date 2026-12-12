@@ -57,6 +57,7 @@ struct RetainedLayer {
 }
 #[derive(Default)]
 pub(crate) struct Renderer {
+    pub fonts: Arc<crate::FontSet>,
     revision: u64,
     layers: BTreeMap<u32, RetainedLayer>,
     svg: SvgCache,
@@ -82,8 +83,8 @@ impl Renderer {
         };
         let (background, foreground) = if scene.header.flags & 2 != 0 {
             (
-                Some(dom(scene, false, &mut self.svg)?),
-                Some(dom(scene, true, &mut self.svg)?),
+                Some(dom(scene, false, &mut self.svg, &self.fonts)?),
+                Some(dom(scene, true, &mut self.svg, &self.fonts)?),
             )
         } else if checkpoint {
             (None, None)
@@ -101,7 +102,14 @@ impl Renderer {
         // source layers first. Cycles and self-copies see the previous retained version.
         let mut states = vec![0u8; scene.layers.len()];
         for i in 0..scene.layers.len() {
-            compile_layer(i, scene, &mut layers, &mut states, &mut self.svg)?;
+            compile_layer(
+                i,
+                scene,
+                &mut layers,
+                &mut states,
+                &mut self.svg,
+                &self.fonts,
+            )?;
         }
         let mut ordered: Vec<_> = layers.values().cloned().collect();
         ordered.sort_by_key(|l| (l.meta.reserved as i32, l.meta.node_id));
@@ -132,7 +140,12 @@ fn unsupported(what: &str, kind: u32) -> Error {
         "FerroUI presenter does not support {what} command {kind}"
     ))
 }
-fn dom(scene: &Scene, foreground: bool, svg: &mut SvgCache) -> Result<Picture, Error> {
+fn dom(
+    scene: &Scene,
+    foreground: bool,
+    svg: &mut SvgCache,
+    fonts: &crate::FontSet,
+) -> Result<Picture, Error> {
     let mut recorder = PictureRecorder::new();
     let canvas = recorder.begin_recording(
         Rect::from_wh(
@@ -205,6 +218,7 @@ fn dom(scene: &Scene, foreground: bool, svg: &mut SvgCache) -> Result<Picture, E
                 let size = parts[0].parse().unwrap_or(16.0);
                 let text = parts[if parts.len() == 7 { 6 } else { 5 }];
                 let para = crate::text::paragraph(
+                    fonts,
                     text,
                     parts[4],
                     size,
@@ -642,6 +656,7 @@ fn canvas_layer(
     l: &Layer,
     layers: &BTreeMap<u32, RetainedLayer>,
     svg: &mut SvgCache,
+    fonts: &crate::FontSet,
 ) -> Result<Picture, Error> {
     let mut recorder = PictureRecorder::new();
     let canvas = recorder.begin_recording(
@@ -745,7 +760,7 @@ fn canvas_layer(
             25 | 26 => {
                 let (size, family) = font(&state.font);
                 let p = state.paint(c.kind == 25);
-                let para = crate::text::paragraph(resource, &family, size, 400, 0.0, 0.0);
+                let para = crate::text::paragraph(fonts, resource, &family, size, 400, 0.0, 0.0);
                 let width = para.max_intrinsic_width();
                 let x = v[0]
                     + match state.align.as_str() {
@@ -1046,6 +1061,7 @@ fn compile_layer(
     layers: &mut BTreeMap<u32, RetainedLayer>,
     states: &mut [u8],
     svg: &mut SvgCache,
+    fonts: &crate::FontSet,
 ) -> Result<(), Error> {
     let l = &scene.layers[index];
     if states[index] != 0 || l.flags & 2 != 0 {
@@ -1060,11 +1076,11 @@ fn compile_layer(
                 .iter()
                 .position(|other| other.node_id == c.resource_id)
             {
-                compile_layer(source, scene, layers, states, svg)?;
+                compile_layer(source, scene, layers, states, svg, fonts)?;
             }
         }
     }
-    let picture = canvas_layer(scene, l, layers, svg)?;
+    let picture = canvas_layer(scene, l, layers, svg, fonts)?;
     layers.insert(l.node_id, RetainedLayer { meta: *l, picture });
     states[index] = 2;
     Ok(())
@@ -1096,7 +1112,13 @@ mod tests {
             rgba: 0,
             ..Default::default()
         });
-        let picture = dom(&s, false, &mut SvgCache::default()).unwrap();
+        let picture = dom(
+            &s,
+            false,
+            &mut SvgCache::default(),
+            &crate::FontSet::default(),
+        )
+        .unwrap();
         let mut surface = skia_safe::surfaces::raster_n32_premul((40, 40)).unwrap();
         surface.canvas().draw_picture(picture, None, None);
         let pixels = surface.peek_pixels().unwrap();

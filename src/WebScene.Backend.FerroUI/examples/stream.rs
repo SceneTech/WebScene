@@ -42,6 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut options =
         RuntimeOptions::new(env::var_os("WEBSCENE_NATIVE_ENGINE_LIBRARY").ok_or("native runtime")?);
     options.capture_console = true;
+    options.fonts = Arc::new(support::document_fonts(html)?);
     options.resource_loader = Arc::new(Document(html.as_bytes().to_owned()));
     let mut engine = Engine::new(options)?;
     engine.resize(width as f64, height as f64, 1.)?;

@@ -26,3 +26,5 @@ pub use resources::{
 };
 pub use scene::Scene;
 pub use view::WebSceneView;
+
+pub use text::FontSet;

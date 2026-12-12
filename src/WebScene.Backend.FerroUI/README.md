@@ -131,7 +131,7 @@ switch between runtime builds.
 
 This is not feature parity with `WebScene.Sdk.Avalonia`. Packaged Component Profile
 validation/lifecycle, typed interop and Inspector/CDP wrappers, web-font
-registration, full IME composition, accessibility tree projection, host-service
+discovery from remote stylesheets, full IME composition, accessibility tree projection, host-service
 implementations, and GPU texture import/Canvas checkpoint transfer remain outside
 this crate. It requires the **Skia** FerroUI backend. Complex CSS background
 repeat/position/size combinations and full SVG/CSS fidelity are not certified.
@@ -194,6 +194,17 @@ and the rectangles of tagged regions. The presenter supports stacked linear
 gradients, diagonal directions, angle units, implicit stops, pixel stops and
 circular gradients with a percentage center when supplied as a scene layer.
 Support also depends on which CSS the installed native runtime publishes.
+
+## Private document fonts
+
+Register trusted font bytes with `FontSet::register(family, weight, bytes)` and
+assign the set to `RuntimeOptions::fonts` before creating an engine. The same
+private faces are available to worker measurements, DOM text and canvas text
+without installing them globally. The examples below read top-level
+`@font-face` rules from inline styles with base64 `data:font/` sources.
+They support normal faces with a single weight. They do not download fonts,
+process conditional font rules or update the collection after navigation.
+Format support depends on Skia on the target platform. WOFF2 was exercised on Linux x64.
 
 ## Drive a local frame from a desktop host
 

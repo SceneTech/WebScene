@@ -2145,8 +2145,36 @@ void native_document::append_scene(
                 node.style.box_shadow_blur_radius});
         }
     }
-    const auto background_rgba =
-        node.painted_background_value(resolved_foreground(node));
+    auto background_rgba = node.painted_background_value(resolved_foreground(node));
+    // The synthetic viewport wraps the parsed HTML element. A short document
+    // still paints the canvas to its edges. For solid opaque colors it is
+    // safe to paint the propagated color beneath the original structural box.
+    // Leave image layers and translucent group compositing to their own boxes.
+    if (&node == body_) {
+        for (const auto* html : node.children) {
+            if (html->tag != "html") continue;
+            const auto eligible = [](const dom_node& box) {
+                return box.visible && box.style.display != display_mode::none
+                    && !box.style.visibility_hidden && box.style.opacity == 1.0F
+                    && (box.style.background_image().image_value.empty()
+                        || box.style.background_image().image_value == "none")
+                    && box.style.background_image().image_markup.empty();
+            };
+            if (!eligible(*html)) break;
+            auto color = html->painted_background_value(resolved_foreground(*html));
+            if ((color & 0xFFU) == 0U) {
+                for (const auto* child : html->children) {
+                    if (child->tag != "body") continue;
+                    if (eligible(*child)) {
+                        color = child->painted_background_value(resolved_foreground(*child));
+                    }
+                    break;
+                }
+            }
+            if ((color & 0xFFU) == 0xFFU) background_rgba = color;
+            break;
+        }
+    }
     if (paint_self
         && (background_rgba & 0xFFU) != 0U
         && node.layout.width > 0

@@ -907,6 +907,25 @@ int main(int argc,char** argv) {
                 std::abs(tiles[2]->layout.x) > .1f)) return 214;
         }
     }
+    {
+        webscene_native::native_document doc;
+        auto& html = doc.create_element("html");
+        auto& body = doc.create_element("body");
+        doc.append_child(doc.body(), html);
+        doc.append_child(html, body);
+        body.style.height = {40, webscene_native::length_unit::pixels};
+        body.style.background_rgba = 0xC0FFEEFFU;
+        std::vector<webscene_scene_command> commands;
+        std::vector<webscene_scene_string> strings;
+        std::vector<char> bytes;
+        doc.layout(400, 300);
+        doc.build_scene(commands, strings, bytes);
+        if (commands.empty() || commands.front().rgba != 0xC0FFEEFFU ||
+            commands.front().height != 300 || body.layout.height != 40) return 218;
+        html.style.background_rgba = 0xFFCC00FFU;
+        doc.build_scene(commands, strings, bytes);
+        if (commands.front().rgba != 0xFFCC00FFU) return 219;
+    }
     webscene_native::native_document grid_document;
     auto& grid_root=grid_document.body();
     grid_root.style.display=webscene_native::display_mode::grid;

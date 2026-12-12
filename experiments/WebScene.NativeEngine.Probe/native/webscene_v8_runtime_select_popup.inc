@@ -204,7 +204,7 @@
             const auto disabled=option==nullptr || forms::option_is_disabled(*option);
             const auto selected=option!=nullptr && forms::option_is_selected(*option);
             const auto hot=option!=nullptr && option==highlighted;
-            std::string style="display:block;box-sizing:border-box;min-height:30px;padding:6px 10px;border-radius:4px;white-space:nowrap;cursor:default;color:inherit;";
+            std::string style="display:block;box-sizing:border-box;min-height:30px;line-height:18px;padding:6px 10px;border-radius:4px;white-space:nowrap;cursor:default;color:inherit;";
             if(disabled) style+="opacity:.42;";
             if(hot) style+="background:rgba(96,145,255,.32);";
             else if(selected) style+="background:rgba(127,127,127,.18);";
@@ -240,7 +240,7 @@
             auto& row=document.create_element("div");
             row.attributes["data-webscene-select-option"]=std::to_string(option.id);
             row.attributes["role"]="option";
-            select_popup_set_inline_style(row,"display:block;box-sizing:border-box;min-height:30px;padding:6px 10px;border-radius:4px;white-space:nowrap;cursor:default;color:inherit;background:transparent");
+            select_popup_set_inline_style(row,"display:block;box-sizing:border-box;min-height:30px;line-height:18px;padding:6px 10px;border-radius:4px;white-space:nowrap;cursor:default;color:inherit;background:transparent");
             if(forms::option_is_disabled(option)) row.attributes["aria-disabled"]="true";
             if(forms::option_is_selected(option)) row.attributes["aria-selected"]="true";
             add_text(row,forms::option_label(option));
@@ -272,7 +272,7 @@
         const auto viewport=viewport_provider();
         const auto option_count=forms::select_options(select).size();
         const auto group_count=static_cast<size_t>(std::count_if(select.children.begin(),select.children.end(),[](auto* child){return child&&child->tag=="optgroup";}));
-        const auto desired_height=std::min(260.0F,8.0F+static_cast<float>(option_count)*30.0F+static_cast<float>(group_count)*27.0F);
+        const auto desired_height=std::min(260.0F,10.0F+static_cast<float>(option_count)*30.0F+static_cast<float>(group_count)*27.0F);
         const auto width=std::min(std::max(140.0F,select.layout.width),std::max(80.0F,static_cast<float>(viewport.width)-8.0F));
         const auto below=static_cast<float>(viewport.height)-(select.layout.y+select.layout.height)-4.0F;
         const auto above=select.layout.y-4.0F;
@@ -282,7 +282,21 @@
             :std::max(4.0F,select.layout.y-height);
         const auto left=std::clamp(select.layout.x,4.0F,std::max(4.0F,static_cast<float>(viewport.width)-width-4.0F));
         const auto background=select_popup_css_color(select.style.background_rgba,0x202124ffU);
-        const auto foreground=select_popup_css_color(select.style.foreground_rgba,0xf2f2f2ffU);
+        // A popup lives in a separate tree. Carry the inherited color
+        // across when the control has its own background, otherwise keep
+        // the default dark popup paired with its light text.
+        auto color = select.painted_foreground_value();
+        auto fallback = 0xf2f2f2ffU;
+        const auto fill = select.style.background_rgba;
+        if ((fill & 0xffU) != 0U) {
+            for (auto* parent = select.parent; parent && (color & 0xffU) == 0U; parent = parent->parent) {
+                color = parent->painted_foreground_value();
+            }
+            const auto brightness = 299U * (fill >> 24U)
+                + 587U * ((fill >> 16U) & 255U) + 114U * ((fill >> 8U) & 255U);
+            if (brightness > 150000U) fallback = 0x202124ffU;
+        }
+        const auto foreground=select_popup_css_color(color,fallback);
         std::ostringstream style;
         style<<"display:block;position:fixed;box-sizing:border-box;left:"<<left<<"px;top:"<<top
             <<"px;width:"<<width<<"px;max-height:"<<height

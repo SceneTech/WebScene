@@ -78,12 +78,10 @@ impl ICompositionCustomVisualHandler for SceneVisual {
                 self.running.set(*running);
                 self.schedule_frame();
             }
-            Some(SceneVisualMessage::Resize) if self.running.get() => {
-                // FerroUI can commit and paint inside the OS's resize loop,
-                // before the compositor's next animation callback.
-                if self.refresh(false) {
-                    self.base.invalidate();
-                }
+            // FerroUI can commit and paint inside the OS's resize loop,
+            // before the compositor's next animation callback.
+            Some(SceneVisualMessage::Resize) if self.running.get() && self.refresh(false) => {
+                self.base.invalidate();
             }
             _ => {}
         }

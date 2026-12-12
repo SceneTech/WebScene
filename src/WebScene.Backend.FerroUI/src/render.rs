@@ -635,9 +635,8 @@ fn parse_stops(
         if let Some(pos) = positions[i] {
             let start = positions[previous]?;
             let end = pos.max(start);
-            for j in previous + 1..i {
-                positions[j] =
-                    Some(start + (end - start) * (j - previous) as f32 / (i - previous) as f32);
+            for (offset, stop) in positions[previous + 1..i].iter_mut().enumerate() {
+                *stop = Some(start + (end - start) * (offset + 1) as f32 / (i - previous) as f32);
             }
             positions[i] = Some(end);
             previous = i;

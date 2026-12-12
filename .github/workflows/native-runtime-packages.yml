@@ -626,6 +626,7 @@ jobs:
           cargo test --locked --all-targets -- --include-ignored --test-threads=1
           cargo build --locked --example stream
           python tool/check_stream.py
+          python tool/check_lifetime.py
       - name: Save captures and runtime identity
         if: always()
         uses: actions/upload-artifact@v4

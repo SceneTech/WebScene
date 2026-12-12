@@ -194,12 +194,21 @@ cargo package --locked
 
 # Explicitly runs real-engine and FerroUI headless integration tests.
 export WEBSCENE_NATIVE_ENGINE_LIBRARY=/absolute/path/to/native/library
-cargo test --locked --lib --tests -- --include-ignored --test-threads=1
+cargo test --locked --all-targets -- --include-ignored --test-threads=1
+cargo build --locked --example stream
+python3 tool/check_lifetime.py
 
 # Optional PNG output from the native renderer and actual FerroUI control tests:
 export WEBSCENE_SCREENSHOT=/tmp/webscene-scene.png
 export WEBSCENE_CONTROL_SCREENSHOT=/tmp/webscene-control.png
 ```
+
+The FerroUI presenter workflow runs the native tests and lifetime check on
+Linux x64, Windows x64 and macOS arm64 with the pinned release. The lifetime
+check starts two real stream processes. One must still accept edits after
+17 idle seconds, reset the original pixels and exit cleanly when its input
+closes. The other must exit with status 124 when its JavaScript worker stalls.
+The optional package workflow repeats this check with freshly built libraries.
 
 The default suite needs no WebScene native library. Integration tests are marked
 ignored so CI and consumers must deliberately provide a runtime. They exercise

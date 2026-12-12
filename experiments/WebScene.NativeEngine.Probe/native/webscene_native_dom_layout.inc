@@ -4334,7 +4334,9 @@ void native_document::layout_children(dom_node& parent)
     parent.scroll_content_width = horizontal
         ? std::max(
             content.width,
-            std::max(cursor, maximum_flow_right - content.x))
+            // The final cursor includes the gap reserved for a hypothetical
+            // next item. Only gaps between items contribute to scrollWidth.
+            std::max(cursor - justify_gap, maximum_flow_right - content.x))
         : std::max(content.width, maximum_flow_right - content.x);
     parent.scroll_content_height = horizontal
         ? std::max(

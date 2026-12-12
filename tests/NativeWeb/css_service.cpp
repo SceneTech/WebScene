@@ -1121,6 +1121,7 @@ int main(int argc,char** argv) {
         const auto& left=filters.children[1]->layout;
         const auto& right=filters.children[2]->layout;
         if(std::abs(right.x-left.x-200)>.1f || std::abs(left.y-right.y-10)>.1f) return 229;
+        if(std::abs(filters.scroll_content_width-300)>.1f) return 230;
     }
     std::unordered_map<std::string,std::string> variable_root;
     {

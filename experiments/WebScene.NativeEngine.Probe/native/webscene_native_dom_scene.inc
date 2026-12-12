@@ -2893,7 +2893,7 @@ void native_document::append_scene(
         && input_type != node.attributes.end() && input_type->second == "checkbox";
     const bool radio_input = node.tag == "input"
         && input_type != node.attributes.end() && input_type->second == "radio";
-    if (paint_self && radio_input) {
+    if (paint_self && (radio_input || checkbox_input)) {
         const auto& control = node.form_control();
         const bool checked = control.checkedness_initialized
             ? control.checkedness : node.attributes.contains("checked");
@@ -2905,48 +2905,50 @@ void native_document::append_scene(
             break;
         }
         const auto side = std::min(node.layout.width, node.layout.height);
-        const auto circle = [&](float diameter, uint32_t color) {
-            if (diameter <= 0.0F) return;
-            const auto radius = diameter * 0.5F;
+        if (radio_input) {
+            const auto circle = [&](float diameter, uint32_t color) {
+                if (diameter <= 0.0F) return;
+                const auto radius = diameter * 0.5F;
+                commands.push_back(webscene_scene_command{
+                    10U, 0U, node.layout.x + (node.layout.width - diameter) * 0.5F,
+                    node.layout.y + (node.layout.height - diameter) * 0.5F,
+                    diameter, diameter, with_opacity(color), node.id,
+                    radius, radius, radius, radius, 0});
+            };
+            circle(side, checked ? accent : 0x767676FFU);
+            circle(side - 2.0F, 0xFFFFFFFFU);
+            if (checked && side > 4.0F) circle(side * 0.6F, accent);
+        } else if (side > 2.0F) {
+            const auto x = node.layout.x + (node.layout.width - side) * 0.5F;
+            const auto y = node.layout.y + (node.layout.height - side) * 0.5F;
+            const auto marked = checked || control.indeterminate;
             commands.push_back(webscene_scene_command{
-                10U, 0U, node.layout.x + (node.layout.width - diameter) * 0.5F,
-                node.layout.y + (node.layout.height - diameter) * 0.5F,
-                diameter, diameter, with_opacity(color), node.id,
-                radius, radius, radius, radius, 0});
-        };
-        circle(side, checked ? accent : 0x767676FFU);
-        circle(side - 2.0F, 0xFFFFFFFFU);
-        if (checked && side > 4.0F) circle(side * 0.6F, accent);
-    }
-    if(paint_self && checkbox_input) {
-        const auto& control=node.form_control();
-        const bool checked=control.checkedness_initialized?control.checkedness:node.attributes.contains("checked");
-        // A native unchecked box still has an outline, even when the
-        // CSS border is zero. Keep the frame within the widget's own bounds.
-        const auto side = std::min(node.layout.width, node.layout.height);
-        if (side > 2.0F) {
-            const auto left = node.layout.x + (node.layout.width - side) * 0.5F;
-            const auto top = node.layout.y + (node.layout.height - side) * 0.5F;
-            commands.push_back(webscene_scene_command{
-                10U, 0U, left, top, side, side, with_opacity(0x767676FFU),
+                10U, 0U, x, y, side, side, with_opacity(marked ? accent : 0x767676FFU),
                 node.id, 2, 2, 2, 2, 0});
-            commands.push_back(webscene_scene_command{
-                10U, 0U, left + 1, top + 1, side - 2, side - 2,
-                with_opacity(0xFFFFFFFFU), node.id, 1, 1, 1, 1, 0});
-        }
-        if(control.indeterminate) {
-            const auto size=std::min(node.layout.width,node.layout.height);
-            const auto x=node.layout.x+(node.layout.width-size)*0.5F;
-            const auto y=node.layout.y+(node.layout.height-size)*0.5F;
-            const auto color=with_opacity(resolved_foreground(node));
-            commands.push_back(webscene_scene_command{2U,150U,x+size*.2F,y+size*.5F,x+size*.8F,y+size*.5F,color,node.id});
-        } else if(checked) {
-            const auto size=std::min(node.layout.width,node.layout.height);
-            const auto x=node.layout.x+(node.layout.width-size)*0.5F;
-            const auto y=node.layout.y+(node.layout.height-size)*0.5F;
-            const auto color=with_opacity(resolved_foreground(node));
-            commands.push_back(webscene_scene_command{2U,150U,x+size*.2F,y+size*.5F,x+size*.43F,y+size*.72F,color,node.id});
-            commands.push_back(webscene_scene_command{2U,150U,x+size*.43F,y+size*.72F,x+size*.82F,y+size*.25F,color,node.id});
+            if (!marked) {
+                commands.push_back(webscene_scene_command{
+                    10U, 0U, x + 1, y + 1, side - 2, side - 2,
+                    with_opacity(0xFFFFFFFFU), node.id, 1, 1, 1, 1, 0});
+            } else {
+                // Both the fill (10) and the mark (14) belong to the foreground
+                // pass. A background line (2) disappears behind the fill.
+                const auto brightness = 299U * (accent >> 24U)
+                    + 587U * ((accent >> 16U) & 255U) + 114U * ((accent >> 8U) & 255U);
+                const auto color = with_opacity(brightness > 150000U ? 0x000000FFU : 0xFFFFFFFFU);
+                const auto stroke = static_cast<uint32_t>(std::clamp(side * 13.0F, 100.0F, 800.0F));
+                const auto line = [&](float x1, float y1, float x2, float y2) {
+                    commands.push_back(webscene_scene_command{
+                        14U, stroke, x + side * x1, y + side * y1,
+                        x + side * x2, y + side * y2, color, node.id,
+                        0, 0, 0, 0, 0});
+                };
+                if (control.indeterminate) {
+                    line(.2F, .5F, .8F, .5F);
+                } else {
+                    line(.18F, .48F, .46F, .76F);
+                    line(.38F, .76F, .84F, .25F);
+                }
+            }
         }
     }
     if (paint_self && color_input) {

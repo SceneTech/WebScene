@@ -961,6 +961,32 @@ int main(int argc,char** argv) {
             return c.node_id == radio.id && c.rgba == 0x167252FFU &&
                 c.width == 12 && c.radius_top_left == 6;
         })) return 236;
+        auto& checkbox = doc.create_element("input");
+        checkbox.attributes["type"] = "checkbox";
+        checkbox.style.width = checkbox.style.height = {20, length_unit::pixels};
+        checkbox.style.mutable_textual().accent_color = "#167252";
+        doc.append_child(doc.body(), checkbox);
+        const auto mark_count = [&](bool checked, bool mixed) {
+            auto& state = checkbox.mutable_form_control();
+            state.checkedness_initialized = true;
+            state.checkedness = checked;
+            state.indeterminate = mixed;
+            commands.clear();
+            strings.clear();
+            bytes.clear();
+            doc.layout(400, 300);
+            doc.build_scene(commands, strings, bytes);
+            bool filled = false;
+            int lines = 0;
+            for (const auto& c : commands) {
+                if (c.node_id != checkbox.id) continue;
+                if (c.kind == 10 && c.rgba == 0x167252FFU) filled = true;
+                if (c.kind == 14 && filled && c.rgba == 0xFFFFFFFFU) ++lines;
+            }
+            return lines;
+        };
+        if (mark_count(true, false) != 2 || mark_count(false, true) != 1 ||
+            mark_count(false, false) != 0) return 239;
     }
     {
         using namespace webscene_native;

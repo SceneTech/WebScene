@@ -222,7 +222,10 @@ Do not expose its input as a service or use it for unreviewed content.
 
 Send one JSON object per line on stdin. The first object contains integer
 `width` and `height` and a string `html` (maximum 1 MiB). Subsequent messages
-use one of the following formats.
+use one of the following formats. The opening JSON line is limited to 6 MiB
+plus 4 KiB to allow for escaping. Each subsequent line is limited to 64 KiB.
+These wire limits include the line ending. An oversized or malformed message
+closes the input queue. At most 64 commands wait in the queue.
 
 ```json
 {"pointer":[2,1,979,144,0,0]}
@@ -246,11 +249,14 @@ publish pixels. Continue draining stdout while sending input.
 The stream process checks its JavaScript worker about every two seconds.
 A fixed expression runs through ABI 3 and the helper releases each result
 before it queues another. The probe works without console output or animation.
-An idle document does not need to publish pixels to stay alive. Reloading
-creates a fresh worker and drops any outstanding probe.
+An idle document does not need to publish pixels to stay alive. Reset drops
+the previous engine and any outstanding probe before starting a replacement.
+This avoids reserving two V8 code ranges at once. The first ready paint of
+each new engine also counts as progress so rapid resets can continue even
+when they interrupt probes. Later paints do not refresh the timeout.
 
 An independent thread terminates the helper with exit code 124 after 15 seconds
-without a completed probe, including during blocked startup, output or shutdown.
+without progress, including during blocked startup, output or shutdown.
 Drain stdout continuously. The deadline is a last resort for this disposable
 process. Hosts should still close the input and reap the child promptly on Stop,
 navigation or loss of visibility. The library itself never exits the host.

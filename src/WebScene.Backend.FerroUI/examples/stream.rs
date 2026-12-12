@@ -4,7 +4,7 @@ use serde_json::Value;
 use skia_safe::Color;
 use std::{
     env,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     sync::{mpsc, Arc},
     thread,
     time::{Duration, Instant},
@@ -32,24 +32,44 @@ fn supervise(heartbeats: mpsc::Receiver<()>, timeout: Duration) -> bool {
     }
 }
 
+const MAX_HTML: usize = 1 << 20;
+// Six bytes for a JSON unicode escape of each single-byte character, plus
+// the envelope. Subsequent control messages do not carry the document.
+const MAX_OPEN: usize = 6 * MAX_HTML + 4096;
+const MAX_INPUT: usize = 64 * 1024;
+
+fn next_message(input: &mut impl BufRead, limit: usize) -> io::Result<Option<Value>> {
+    let mut bytes = Vec::new();
+    let n = input.take(limit as u64 + 1).read_until(b'\n', &mut bytes)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if n > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "oversized message",
+        ));
+    }
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = mpsc::sync_channel(64);
     thread::spawn(move || {
-        for line in io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
-            let Ok(command) = serde_json::from_str::<Value>(&line) else {
-                break;
-            };
+        let mut input = io::stdin().lock();
+        let mut limit = MAX_OPEN;
+        while let Ok(Some(command)) = next_message(&mut input, limit) {
             if tx.send(command).is_err() {
                 break;
             }
+            limit = MAX_INPUT;
         }
     });
     let config = rx.recv()?;
     let width = i32::try_from(config["width"].as_i64().ok_or("width")?)?;
     let height = i32::try_from(config["height"].as_i64().ok_or("height")?)?;
     let html = config["html"].as_str().ok_or("html")?;
-    if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) || html.len() > 1048576 {
+    if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) || html.len() > MAX_HTML {
         return Err("invalid document".into());
     }
     // Declare before the engine so supervision also covers destruction.
@@ -72,9 +92,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     options.capture_console = true;
     options.fonts = Arc::new(support::document_fonts(html)?);
     options.resource_loader = Arc::new(Document(html.as_bytes().to_owned()));
-    let mut engine = Engine::new(options)?;
-    engine.resize(width as f64, height as f64, 1.)?;
-    support::load_document(&mut engine)?;
+    drop(config);
+    let open = || -> Result<Engine, webscene::Error> {
+        let mut engine = Engine::new(options.clone())?;
+        engine.resize(width as f64, height as f64, 1.)?;
+        support::load_document(&mut engine)?;
+        Ok(engine)
+    };
+    let mut engine = open()?;
     let mut target = support::surface((width, height)).ok_or("surface")?;
     let mut out = io::stdout().lock();
     let mut loaded = false;
@@ -96,7 +121,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .bytes()
                     .ok_or("bytes")?,
             )?;
-            loaded = true;
+            if !loaded {
+                // A reset can replace the worker before its first probe
+                // completes. Only the first ready paint of a fresh engine
+                // proves startup progress. Animation cannot mask a stall.
+                let _ = progress.try_send(());
+                loaded = true;
+            }
         }
         while let Some(d) = engine.take_diagnostic() {
             if d.len() <= 65536 {
@@ -118,7 +149,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match rx.recv_timeout(Duration::from_millis(16)) {
             Ok(command) => {
                 if command["reset"] == true {
-                    support::load_document(&mut engine)?;
+                    // Normal navigation retains the current engine until its
+                    // replacement succeeds. Reset discards it unconditionally.
+                    // Release the V8 code range before reserving another.
+                    drop(engine);
+                    engine = open()?;
                     loaded = false;
                     next_probe = Instant::now();
                     deadline = Instant::now() + Duration::from_secs(10);
@@ -244,4 +279,33 @@ fn idle_worker_answers_probes_across_reload_without_console_or_pixels() {
         // A pending operation belongs to this realm, including on teardown.
         assert!(!engine.poll_worker_probe().unwrap());
     }
+}
+
+#[test]
+fn messages_are_bounded_before_parsing_or_queueing() {
+    let mut input = &b"{}\n{\"reset\":true}"[..];
+    assert_eq!(
+        next_message(&mut input, 3).unwrap(),
+        Some(serde_json::json!({}))
+    );
+    assert_eq!(
+        next_message(&mut input, MAX_INPUT).unwrap(),
+        Some(serde_json::json!({"reset":true}))
+    );
+    assert!(next_message(&mut input, MAX_INPUT).unwrap().is_none());
+
+    let long = vec![b' '; MAX_INPUT * 2];
+    let mut input = long.as_slice();
+    let err = next_message(&mut input, MAX_INPUT).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(input.len(), MAX_INPUT - 1);
+
+    let escaped = format!(
+        r#"{{"html":"{}","width":1,"height":1}}"#,
+        r"\u0061".repeat(MAX_HTML)
+    );
+    let value = next_message(&mut escaped.as_bytes(), MAX_OPEN)
+        .unwrap()
+        .unwrap();
+    assert_eq!(value["html"].as_str().unwrap().len(), MAX_HTML);
 }

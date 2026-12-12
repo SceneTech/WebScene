@@ -1,9 +1,12 @@
 #include <webscene/native_web.hpp>
 #include <iostream>
+#include <source_location>
 #include <webscene_native_dom.h>
 #include <thread>
 using namespace webscene::native_web;
-void require(bool condition) {if(!condition) throw std::runtime_error("native text input contract failed");}
+void require(bool condition, std::source_location where = std::source_location::current()) {
+    if (!condition) throw std::runtime_error("native text input contract failed at line " + std::to_string(where.line()));
+}
 int main() {
   {
     document d;const auto node=d.element(d.body(),"div");d.attribute(node,"id","shared");
@@ -75,12 +78,22 @@ int main() {
     document d;auto box=d.element(d.body(),"input");d.attribute(box,"type","checkbox");d.attribute(box,"value","must not paint");
     rule size;size.inline_target=box;size.declarations.push_back({false,+[](style& s){s.set_width({16,length_unit::pixels});s.set_height({16,length_unit::pixels});}});d.add_rule(std::move(size));
     const auto marks=[&] {
-      unsigned count=0;for(const auto& command:d.render(100,100).commands)if(command.node_id==box) {
-        require(command.kind!=3U && command.kind!=14U);
-        if(command.kind==2U)++count;
-      }return count;
+      unsigned count=0;
+      for (const auto& command : d.render(100,100).commands) {
+        if (command.node_id != box) continue;
+        // A checkbox never paints its value (3) or a background line (2).
+        // The tick uses two foreground lines (14). Unlike a text caret,
+        // both are diagonal, going down then up. Line extents are endpoints.
+        require(command.kind != 3U && command.kind != 2U);
+        if (command.kind != 14U) continue;
+        require(command.width > command.x);
+        require(count == 0 ? command.height > command.y : command.height < command.y);
+        ++count;
+      }
+      return count;
     };
     require(marks()==0);d.attribute(box,"checked","");require(marks()==2);
+    d.focus(box);require(d.focused()==box && marks()==2);
     d.set_checked(box,false);require(marks()==0);d.set_checked(box,true);require(marks()==2);
   }
   {

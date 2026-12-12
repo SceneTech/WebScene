@@ -217,10 +217,10 @@ bool apply_paint_value(dom_node& node,const std::string& name,const std::string&
             background.image_markup.clear();
             background.image_view_box.clear();
             if (value == "none") return true;
-            if (ascii_lower(value).starts_with("linear-gradient(") || ascii_lower(value).starts_with("radial-gradient(")) {
+            if (ascii_lower(value).starts_with("linear-gradient(") || ascii_lower(value).starts_with("radial-gradient(") || ascii_lower(value).starts_with("conic-gradient(")) {
                 decision.classification = "supported";
                 decision.semantic_slice =
-                    "linear-gradient color stops, percentages, angles, and side/corner directions";
+                    "linear, radial and conic gradient resources";
                 return true;
             }
             const auto url = first_css_url(value);
@@ -286,7 +286,7 @@ bool apply_paint_value(dom_node& node,const std::string& name,const std::string&
             }
             if (name == "background" && !is_inline(inline_background_image)) {
                 const auto lower = ascii_lower(value);
-                const auto gradient = std::min(lower.find("linear-gradient("), lower.find("radial-gradient("));
+                const auto gradient = std::min({lower.find("linear-gradient("), lower.find("radial-gradient("), lower.find("conic-gradient(")});
                 if (gradient != std::string::npos) {
                     auto& background = node.style.mutable_background_image();
                     background.image_value = value.substr(gradient);
@@ -294,7 +294,7 @@ bool apply_paint_value(dom_node& node,const std::string& name,const std::string&
                     background.image_view_box.clear();
                     decision.classification = "supported";
                     decision.semantic_slice =
-                        "linear-gradient color stops, percentages, angles, and side/corner directions";
+                        "linear, radial and conic gradient resources";
                 } else {
                     node.style.clear_background_image();
                 }

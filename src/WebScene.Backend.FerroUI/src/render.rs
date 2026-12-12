@@ -381,6 +381,7 @@ fn dom(
                     }
                     let shader = linear_gradient(layer, rect(c))
                         .or_else(|| radial_gradient(layer, rect(c)))
+                        .or_else(|| conic_gradient(layer, rect(c)))
                         .ok_or_else(|| {
                             Error(format!("Unsupported background gradient: {layer}"))
                         })?;
@@ -555,60 +556,141 @@ fn direction(value: &str, r: Rect) -> Option<(f32, f32)> {
         "to bottom left" | "to left bottom" => corner(-1., 1.),
         "to top right" | "to right top" => corner(1., -1.),
         _ => {
-            let a = [
-                ("deg", std::f32::consts::PI / 180.),
-                ("turn", std::f32::consts::TAU),
-                ("grad", std::f32::consts::PI / 200.),
-                ("rad", 1.),
-            ]
-            .into_iter()
-            .find_map(|(unit, scale)| {
-                Some(value.strip_suffix(unit)?.parse::<f32>().ok()? * scale)
-            })?;
-            if !a.is_finite() {
-                return None;
-            }
+            let a = turns(value)? * std::f32::consts::TAU;
             (a.sin(), -a.cos())
         }
     })
 }
 
+fn turns(value: &str) -> Option<f32> {
+    if value == "0" {
+        return Some(0.);
+    }
+    [
+        ("deg", 360.),
+        ("grad", 400.),
+        ("rad", std::f32::consts::TAU),
+        ("turn", 1.),
+    ]
+    .into_iter()
+    .find_map(|(unit, divisor)| {
+        let n = value.strip_suffix(unit)?.parse::<f32>().ok()? / divisor;
+        n.is_finite().then_some(n)
+    })
+}
+
+fn percent(value: &str) -> Option<f32> {
+    let n = value.strip_suffix('%')?.parse::<f32>().ok()? / 100.;
+    n.is_finite().then_some(n)
+}
+
 fn gradient_stops(parts: &[&str], length: f32) -> Option<(Vec<skia_safe::Color4f>, Vec<f32>)> {
+    parse_stops(parts, |token| {
+        percent(token).or_else(|| {
+            let n = token.strip_suffix("px")?.parse::<f32>().ok()? / length;
+            n.is_finite().then_some(n)
+        })
+    })
+}
+
+// A two-position stop expands to two equal colors before distributing
+// unspecified stops. Only split off trailing positions, preserving rgb(...)
+// and other color functions that can contain spaces.
+fn parse_stops(
+    parts: &[&str],
+    position: impl Fn(&str) -> Option<f32>,
+) -> Option<(Vec<skia_safe::Color4f>, Vec<f32>)> {
     if parts.len() < 2 {
         return None;
     }
+    let split = |s: &str| {
+        let (prefix, token) = s.rsplit_once(char::is_whitespace)?;
+        Some((prefix.trim_end().len(), position(token)?))
+    };
     let mut colors = vec![];
     let mut positions = vec![];
-    let mut previous = 0;
-    for (i, &stop) in parts.iter().enumerate() {
-        let explicit = stop.rsplit_once(' ').and_then(|(c, p)| {
-            let pos = p
-                .strip_suffix('%')
-                .and_then(|n| n.parse::<f32>().ok())
-                .map(|n| n / 100.)
-                .or_else(|| {
-                    p.strip_suffix("px")?
-                        .parse::<f32>()
-                        .ok()
-                        .map(|n| n / length)
-                })?;
-            pos.is_finite().then_some((c.trim(), pos))
+    for &stop in parts {
+        let mut value = stop;
+        let last = split(value).map(|(len, pos)| {
+            value = &value[..len];
+            pos
         });
-        let (value, pos) = explicit.unwrap_or((stop, if i == 0 { 0. } else { 1. }));
+        let first = last.and_then(|_| split(value)).map(|(len, pos)| {
+            value = &value[..len];
+            pos
+        });
         let [r, g, b, a] = value.parse::<csscolorparser::Color>().ok()?.to_rgba8();
-        colors.push(skia_safe::Color4f::from(Color::from_argb(a, r, g, b)));
-        positions.push(pos);
-        if i > 0 && (explicit.is_some() || i == parts.len() - 1) {
-            let start = positions[previous];
+        let color = skia_safe::Color4f::from(Color::from_argb(a, r, g, b));
+        if let Some(pos) = first {
+            colors.push(color);
+            positions.push(Some(pos));
+        }
+        colors.push(color);
+        positions.push(last);
+    }
+    positions[0].get_or_insert(0.);
+    positions.last_mut()?.get_or_insert(1.);
+    let mut previous = 0;
+    for i in 1..positions.len() {
+        if let Some(pos) = positions[i] {
+            let start = positions[previous]?;
             let end = pos.max(start);
-            for j in previous + 1..=i {
+            for j in previous + 1..i {
                 positions[j] =
-                    start + (end - start) * (j - previous) as f32 / (i - previous) as f32;
+                    Some(start + (end - start) * (j - previous) as f32 / (i - previous) as f32);
             }
+            positions[i] = Some(end);
             previous = i;
         }
     }
-    Some((colors, positions))
+    Some((colors, positions.into_iter().collect::<Option<Vec<_>>>()?))
+}
+
+fn conic_gradient(s: &str, r: Rect) -> Option<skia_safe::Shader> {
+    let s = s.strip_prefix("conic-gradient(")?.strip_suffix(')')?;
+    let parts = split_components(s);
+    let mut stops = parts.as_slice();
+    let mut angle = 0.;
+    let mut center = r.center();
+    if parts[0].starts_with("from ") || parts[0].starts_with("at ") {
+        let mut tokens = parts[0].split_whitespace().peekable();
+        if tokens.peek() == Some(&"from") {
+            tokens.next();
+            angle = turns(tokens.next()?)?.rem_euclid(1.) * 360.;
+        }
+        if let Some(keyword) = tokens.next() {
+            if keyword != "at" {
+                return None;
+            }
+            match tokens.collect::<Vec<_>>().as_slice() {
+                ["center"] => {}
+                [x, y] => {
+                    center = Point::new(
+                        r.left + percent(x)? * r.width(),
+                        r.top + percent(y)? * r.height(),
+                    )
+                }
+                _ => return None,
+            }
+        }
+        stops = &parts[1..];
+    }
+    let (colors, positions) = parse_stops(stops, |p| percent(p).or_else(|| turns(p)))?;
+    // Skia starts on the positive x axis. CSS starts at twelve o'clock.
+    let rotation = Matrix::rotate_deg_pivot(angle - 90., center);
+    use skia_safe::gradient::{Colors, Gradient, Interpolation};
+    skia_safe::gradient::shaders::sweep_gradient(
+        center,
+        (0., 360.),
+        &Gradient::new(
+            Colors::new(&colors, Some(&positions), skia_safe::TileMode::Clamp, None),
+            Interpolation {
+                in_premul: skia_safe::gradient::interpolation::InPremul::Yes,
+                ..Default::default()
+            },
+        ),
+        &rotation,
+    )
 }
 
 // A circle defaults to farthest-corner. Ellipses have different radii
@@ -616,13 +698,9 @@ fn gradient_stops(parts: &[&str], length: f32) -> Option<(Vec<skia_safe::Color4f
 fn radial_gradient(s: &str, r: Rect) -> Option<skia_safe::Shader> {
     let s = s.strip_prefix("radial-gradient(")?.strip_suffix(')')?;
     let parts = split_components(s);
-    let ordinate = |value: &str| {
-        let n = value.strip_suffix('%')?.parse::<f32>().ok()? / 100.;
-        n.is_finite().then_some(n)
-    };
     let (x, y) = match parts[0].split_whitespace().collect::<Vec<_>>().as_slice() {
         ["circle"] | ["circle", "at", "center"] => (0.5, 0.5),
-        ["circle", "at", x, y] => (ordinate(x)?, ordinate(y)?),
+        ["circle", "at", x, y] => (percent(x)?, percent(y)?),
         _ => return None,
     };
     let radius =
@@ -1194,6 +1272,28 @@ mod tests {
             gradient_stops(&["red", "blue", "black 60%", "white 100px", "purple"], 200.).unwrap();
         assert_eq!(pos, vec![0., 0.3, 0.6, 0.6, 1.]);
         assert!(linear_gradient("linear-gradient(.25turn, red, blue)", r).is_some());
+    }
+
+    #[test]
+    fn conic_gradients_start_at_top_and_preserve_hard_stops() {
+        let mut s = scene(1, 0, 3);
+        s.strings.push(crate::scene::Resource::Text("webscene-bg-v2\tconic-gradient(rgb(255, 0, 0) 0% 90deg, blue 25% 1turn)\trepeat\t0% 0%\tauto".into()));
+        s.commands.push(Command {
+            kind: 21,
+            width: 40.,
+            height: 40.,
+            ..Default::default()
+        });
+        let mut r = Renderer::default();
+        r.apply(&s).unwrap();
+        assert_eq!(pixel(&r, 32, 8), Color::RED);
+        assert_eq!(pixel(&r, 32, 21), Color::BLUE);
+        assert_eq!(pixel(&r, 8, 8), Color::BLUE);
+        let rect = Rect::from_wh(40., 40.);
+        assert!(
+            conic_gradient("conic-gradient(from .25turn at 50% 30%, red, blue)", rect).is_some()
+        );
+        assert!(conic_gradient("conic-gradient(from NaNdeg, red, blue)", rect).is_none());
     }
 
     #[test]

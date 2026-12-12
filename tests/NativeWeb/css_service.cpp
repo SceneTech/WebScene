@@ -995,6 +995,12 @@ int main(int argc,char** argv) {
     if(flexible_column.style.background_image().size_y!="auto") return 107;
     paint("background-image","linear-gradient(red, blue)");
     if(image_loads!=1 || !flexible_column.style.background_image().image_markup.empty()) return 105;
+    for (const auto* property : {"background", "background-image"}) {
+        const auto* gradient = "conic-gradient(from 90deg, red 0% 50%, blue 50%)";
+        paint(property,gradient);
+        if (grid_result.classification!="supported" ||
+            flexible_column.style.background_image().image_value!=gradient || image_loads!=1) return 227;
+    }
     paint("background-image","url(missing.svg)");
     if(grid_result.classification!="unsupported" || !flexible_column.style.background_image().image_markup.empty()) return 106;
     webscene_native::native_document hit_document;

@@ -240,3 +240,18 @@ Each stdout record has a little-endian 32-bit prefix. Bit 31 identifies
 a UTF-8 diagnostic. The remaining 31 bits give the byte count. Image records
 are packed RGBA8 rows of a frame composited over white. Only changed scenes
 publish pixels. Continue draining stdout while sending input.
+
+### Worker lifetime
+
+The stream process checks its JavaScript worker about every two seconds.
+A fixed expression runs through ABI 3 and the helper releases each result
+before it queues another. The probe works without console output or animation.
+An idle document does not need to publish pixels to stay alive. Reloading
+creates a fresh worker and drops any outstanding probe.
+
+An independent thread terminates the helper with exit code 124 after 15 seconds
+without a completed probe, including during blocked startup, output or shutdown.
+Drain stdout continuously. The deadline is a last resort for this disposable
+process. Hosts should still close the input and reap the child promptly on Stop,
+navigation or loss of visibility. The library itself never exits the host.
+This check does not impose a memory budget or isolate untrusted scripts.

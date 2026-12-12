@@ -19,6 +19,19 @@ fn send(out: &mut impl Write, flag: u32, bytes: &[u8]) -> io::Result<()> {
     out.flush()
 }
 
+// A busy JavaScript worker may never return from an event handler. It
+// cannot be joined safely from a stuck engine. Limit this policy to the
+// disposable helper and keep the supervisor independent of all native calls.
+fn supervise(heartbeats: mpsc::Receiver<()>, timeout: Duration) -> bool {
+    loop {
+        match heartbeats.recv_timeout(timeout) {
+            Ok(()) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+            Err(mpsc::RecvTimeoutError::Timeout) => return true,
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = mpsc::sync_channel(64);
     thread::spawn(move || {
@@ -39,6 +52,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) || html.len() > 1048576 {
         return Err("invalid document".into());
     }
+    // Declare before the engine so supervision also covers destruction.
+    let (progress, heartbeats) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        if supervise(heartbeats, Duration::from_secs(15)) {
+            // The JS worker may still be executing native code. Standard
+            // exit runs atexit handlers and can unload V8 underneath it.
+            unsafe extern "C" {
+                fn _exit(status: i32) -> !;
+            }
+            // SAFETY: this is a dedicated child with no durable writes.
+            // _exit terminates all threads without running native finalizers.
+            unsafe { _exit(124) }
+        }
+    });
+    let mut next_probe = Instant::now();
     let mut options =
         RuntimeOptions::new(env::var_os("WEBSCENE_NATIVE_ENGINE_LIBRARY").ok_or("native runtime")?);
     options.capture_console = true;
@@ -79,11 +107,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             thread::sleep(Duration::from_millis(8));
             continue;
         }
+        if Instant::now() >= next_probe {
+            if engine.poll_worker_probe()? {
+                let _ = progress.try_send(());
+                next_probe = Instant::now() + Duration::from_secs(2);
+            } else {
+                next_probe = Instant::now() + Duration::from_millis(100);
+            }
+        }
         match rx.recv_timeout(Duration::from_millis(16)) {
             Ok(command) => {
                 if command["reset"] == true {
                     support::load_document(&mut engine)?;
                     loaded = false;
+                    next_probe = Instant::now();
                     deadline = Instant::now() + Duration::from_secs(10);
                 } else if let Some(script) = command["script"].as_str() {
                     engine.execute_script(script)?;
@@ -166,4 +203,45 @@ fn standalone_html_is_ready_after_load_but_components_can_wait() {
         .execute_script("window.__webSceneComponentReady=true")
         .unwrap();
     wait(&mut component, true);
+}
+
+#[test]
+fn watchdog_distinguishes_stalls_from_normal_shutdown() {
+    let (progress, heartbeats) = mpsc::sync_channel(1);
+    progress.send(()).unwrap();
+    drop(progress);
+    assert!(!supervise(heartbeats, Duration::ZERO));
+    let (_live, stalled) = mpsc::sync_channel(1);
+    assert!(supervise(stalled, Duration::ZERO));
+}
+
+#[test]
+#[ignore = "set WEBSCENE_NATIVE_ENGINE_LIBRARY and run with --include-ignored"]
+fn idle_worker_answers_probes_across_reload_without_console_or_pixels() {
+    let mut options = RuntimeOptions::new(env::var_os("WEBSCENE_NATIVE_ENGINE_LIBRARY").unwrap());
+    options.capture_console = false;
+    options.resource_loader = Arc::new(Document(b"<html><body>Static</body></html>".to_vec()));
+    let mut engine = Engine::new(options).unwrap();
+    engine.resize(120., 80., 1.).unwrap();
+    for _ in 0..2 {
+        support::load_document(&mut engine).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !engine.scene().is_some_and(|s| s.is_ready()) {
+            engine.update().unwrap();
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(8));
+        }
+        let revision = engine.scene().unwrap().revision();
+        for _ in 0..10 {
+            assert!(!engine.poll_worker_probe().unwrap());
+            while !engine.poll_worker_probe().unwrap() {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(8));
+            }
+            engine.update().unwrap();
+        }
+        assert_eq!(engine.scene().unwrap().revision(), revision);
+        // A pending operation belongs to this realm, including on teardown.
+        assert!(!engine.poll_worker_probe().unwrap());
+    }
 }

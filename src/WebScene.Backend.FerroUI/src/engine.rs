@@ -47,6 +47,7 @@ impl RuntimeOptions {
     }
 }
 struct Callbacks {
+    completed_probe: AtomicU64,
     fonts: Arc<crate::FontSet>,
     resources: Resources,
     publication: Arc<ScenePublication>,
@@ -214,6 +215,7 @@ pub struct Engine {
     api: Arc<RuntimeApi>,
     handle: *mut ffi::webscene_engine,
     callbacks: Box<Callbacks>,
+    worker_probe: Option<u64>,
     renderer: Renderer,
     sequence: u64,
     clock: Instant,
@@ -245,6 +247,7 @@ impl Engine {
             std::fs::create_dir_all(path).map_err(|e| Error(e.to_string()))?;
         }
         let mut callbacks = Box::new(Callbacks {
+            completed_probe: AtomicU64::new(0),
             fonts: options.fonts.clone(),
             resources: Resources::new(options.resource_loader.clone()),
             publication: Arc::new(ScenePublication {
@@ -300,6 +303,7 @@ impl Engine {
             api,
             handle,
             callbacks,
+            worker_probe: None,
             renderer: Renderer::default(),
             sequence: 0,
             clock,
@@ -528,6 +532,68 @@ impl Engine {
     pub fn request_low_memory(&self) -> Result<(), Error> {
         self.check(unsafe { self.api.webscene_engine_request_low_memory(self.handle) })
     }
+    /// Queue a constant expression on the document worker or poll the one
+    /// already queued. Returns true once per completion, including on idle
+    /// pages with no new scenes. Loading another document discards the probe.
+    /// Hosts choose the polling interval and timeout.
+    pub fn poll_worker_probe(&mut self) -> Result<bool, Error> {
+        unsafe extern "C" fn completed(user: *mut c_void, id: u64) {
+            // SAFETY: the callbacks box stays live until destroy joins the worker.
+            let callbacks = unsafe { &*user.cast::<Callbacks>() };
+            callbacks.completed_probe.store(id, Ordering::Release);
+        }
+        if let Some(id) = self.worker_probe {
+            if self.callbacks.completed_probe.load(Ordering::Acquire) != id {
+                return Ok(false);
+            }
+            // SAFETY: only this engine polls its own operation ID. The native
+            // result view remains leased until the matching release below.
+            let view = unsafe {
+                self.api
+                    .webscene_engine_take_invoke_result_v3(self.handle, id)
+            };
+            self.worker_probe = None;
+            if view.is_null() {
+                return Err(Error("Missing worker probe result".into()));
+            }
+            let status = unsafe {
+                let status = (*view).status;
+                self.api
+                    .webscene_interop_result_release_v3(view, (*view).lease_id);
+                status
+            };
+            if status != 0 {
+                return Err(Error(format!("Worker probe failed ({status})")));
+            }
+            return Ok(true);
+        }
+        let request = ffi::webscene_interop_evaluate_request_v3 {
+            struct_size: size_of::<ffi::webscene_interop_evaluate_request_v3>() as u32,
+            version: 3,
+            source: b"0".as_ptr().cast(),
+            source_length: 1,
+            ..Default::default()
+        };
+        self.callbacks.completed_probe.store(0, Ordering::Release);
+        // SAFETY: the runtime copies the request before returning. The callback
+        // only touches an atomic on the same lifetime as the engine callbacks.
+        let id = unsafe {
+            self.api.webscene_engine_begin_evaluate_v3(
+                self.handle,
+                &request,
+                Some(completed),
+                std::ptr::from_ref(self.callbacks.as_ref())
+                    .cast_mut()
+                    .cast(),
+            )
+        };
+        if id == 0 {
+            return Err(Error("Cannot queue worker probe".into()));
+        }
+        self.worker_probe = Some(id);
+        Ok(false)
+    }
+
     pub fn take_diagnostic(&self) -> Option<String> {
         let s = self.copy(|h, p, n| unsafe { (self.api.webscene_engine_take_diagnostic)(h, p, n) });
         (!s.is_empty()).then_some(s)

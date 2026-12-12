@@ -264,13 +264,19 @@ fn dom(scene: &Scene, foreground: bool, svg: &mut SvgCache) -> Result<Picture, E
                     .strip_prefix("webscene-bg-v2\t")
                     .and_then(|s| s.split('\t').next())
                     .unwrap_or(resource);
-                if let Some(shader) = linear_gradient(gradient, rect(c)) {
-                    p.set_shader(shader);
+                // CSS paints the first image closest to the viewer. An image's
+                // opacity comes from its stops, not its fallback background color.
+                for layer in split_components(gradient).into_iter().rev() {
+                    if layer == "none" {
+                        continue;
+                    }
+                    let shader = linear_gradient(layer, rect(c))
+                        .or_else(|| radial_gradient(layer, rect(c)))
+                        .ok_or_else(|| {
+                            Error(format!("Unsupported background gradient: {layer}"))
+                        })?;
+                    p.set_alpha(255).set_shader(shader);
                     canvas.draw_rrect(rounded, &p);
-                } else {
-                    return Err(Error(format!(
-                        "Unsupported background gradient: {resource}"
-                    )));
                 }
             }
             33 | 34 if (c.kind == 34) == foreground => {
@@ -424,47 +430,120 @@ fn split_components(s: &str) -> Vec<&str> {
     parts.push(s[start..].trim());
     parts
 }
-fn linear_gradient(s: &str, r: Rect) -> Option<skia_safe::Shader> {
-    let s = s.strip_prefix("linear-gradient(")?.strip_suffix(')')?;
-    let mut parts = split_components(s);
-    let mut angle = 180.0f32;
-    if let Some(a) = parts[0]
-        .strip_suffix("deg")
-        .and_then(|s| s.parse::<f32>().ok())
-    {
-        angle = a;
-        parts.remove(0);
-    } else if parts[0].starts_with("to ") {
-        angle = match parts[0] {
-            "to top" => 0.0,
-            "to right" => 90.0,
-            "to bottom" => 180.0,
-            "to left" => 270.0,
-            _ => return None,
-        };
-        parts.remove(0);
-    }
+fn direction(value: &str, r: Rect) -> Option<(f32, f32)> {
+    // A diagonal's perpendicular crosses the two adjacent corners (CSS Images 3).
+    let corner = |x: f32, y: f32| {
+        let n = r.height().hypot(r.width()).max(f32::EPSILON);
+        (x * r.height() / n, y * r.width() / n)
+    };
+    Some(match value {
+        "to top" => (0., -1.),
+        "to right" => (1., 0.),
+        "to bottom" => (0., 1.),
+        "to left" => (-1., 0.),
+        "to bottom right" | "to right bottom" => corner(1., 1.),
+        "to top left" | "to left top" => corner(-1., -1.),
+        "to bottom left" | "to left bottom" => corner(-1., 1.),
+        "to top right" | "to right top" => corner(1., -1.),
+        _ => {
+            let a = [
+                ("deg", std::f32::consts::PI / 180.),
+                ("turn", std::f32::consts::TAU),
+                ("grad", std::f32::consts::PI / 200.),
+                ("rad", 1.),
+            ]
+            .into_iter()
+            .find_map(|(unit, scale)| {
+                Some(value.strip_suffix(unit)?.parse::<f32>().ok()? * scale)
+            })?;
+            if !a.is_finite() {
+                return None;
+            }
+            (a.sin(), -a.cos())
+        }
+    })
+}
+
+fn gradient_stops(parts: &[&str], length: f32) -> Option<(Vec<skia_safe::Color4f>, Vec<f32>)> {
     if parts.len() < 2 {
         return None;
     }
-    let (mut colors, mut positions) = (vec![], vec![]);
-    for (i, s) in parts.iter().enumerate() {
-        let (value, pos) = if let Some((c, p)) = s.rsplit_once(' ') {
-            if let Some(n) = p.strip_suffix('%').and_then(|n| n.parse::<f32>().ok()) {
-                (c, n / 100.0)
-            } else {
-                (*s, i as f32 / (parts.len() - 1) as f32)
-            }
-        } else {
-            (*s, i as f32 / (parts.len() - 1) as f32)
-        };
-        let c = value.parse::<csscolorparser::Color>().ok()?;
-        let [r, g, b, a] = c.to_rgba8();
+    let mut colors = vec![];
+    let mut positions = vec![];
+    let mut previous = 0;
+    for (i, &stop) in parts.iter().enumerate() {
+        let explicit = stop.rsplit_once(' ').and_then(|(c, p)| {
+            let pos = p
+                .strip_suffix('%')
+                .and_then(|n| n.parse::<f32>().ok())
+                .map(|n| n / 100.)
+                .or_else(|| {
+                    p.strip_suffix("px")?
+                        .parse::<f32>()
+                        .ok()
+                        .map(|n| n / length)
+                })?;
+            pos.is_finite().then_some((c.trim(), pos))
+        });
+        let (value, pos) = explicit.unwrap_or((stop, if i == 0 { 0. } else { 1. }));
+        let [r, g, b, a] = value.parse::<csscolorparser::Color>().ok()?.to_rgba8();
         colors.push(skia_safe::Color4f::from(Color::from_argb(a, r, g, b)));
         positions.push(pos);
+        if i > 0 && (explicit.is_some() || i == parts.len() - 1) {
+            let start = positions[previous];
+            let end = pos.max(start);
+            for j in previous + 1..=i {
+                positions[j] =
+                    start + (end - start) * (j - previous) as f32 / (i - previous) as f32;
+            }
+            previous = i;
+        }
     }
-    let d = (angle.to_radians().sin(), -angle.to_radians().cos());
+    Some((colors, positions))
+}
+
+// A circle defaults to farthest-corner. Ellipses have different radii
+// and must not silently use the circular approximation.
+fn radial_gradient(s: &str, r: Rect) -> Option<skia_safe::Shader> {
+    let s = s.strip_prefix("radial-gradient(")?.strip_suffix(')')?;
+    let parts = split_components(s);
+    let ordinate = |value: &str| {
+        let n = value.strip_suffix('%')?.parse::<f32>().ok()? / 100.;
+        n.is_finite().then_some(n)
+    };
+    let (x, y) = match parts[0].split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["circle"] | ["circle", "at", "center"] => (0.5, 0.5),
+        ["circle", "at", x, y] => (ordinate(x)?, ordinate(y)?),
+        _ => return None,
+    };
+    let radius =
+        (r.width() * x.abs().max((1. - x).abs())).hypot(r.height() * y.abs().max((1. - y).abs()));
+    let (colors, positions) = gradient_stops(&parts[1..], radius)?;
+    use skia_safe::gradient::{Colors, Gradient, Interpolation};
+    skia_safe::gradient::shaders::radial_gradient(
+        ((r.left + x * r.width(), r.top + y * r.height()), radius),
+        &Gradient::new(
+            Colors::new(&colors, Some(&positions), skia_safe::TileMode::Clamp, None),
+            Interpolation {
+                in_premul: skia_safe::gradient::interpolation::InPremul::Yes,
+                ..Default::default()
+            },
+        ),
+        None,
+    )
+}
+
+fn linear_gradient(s: &str, r: Rect) -> Option<skia_safe::Shader> {
+    let s = s.strip_prefix("linear-gradient(")?.strip_suffix(')')?;
+    let mut parts = split_components(s);
+    let d = if let Some(dir) = direction(parts[0], r) {
+        parts.remove(0);
+        dir
+    } else {
+        (0., 1.)
+    };
     let half = (r.width() * d.0.abs() + r.height() * d.1.abs()) * 0.5;
+    let (colors, positions) = gradient_stops(&parts, 2. * half)?;
     let center = r.center();
     use skia_safe::gradient::{Colors, Gradient, Interpolation};
     skia_safe::gradient::shaders::linear_gradient(
@@ -474,7 +553,10 @@ fn linear_gradient(s: &str, r: Rect) -> Option<skia_safe::Shader> {
         ),
         &Gradient::new(
             Colors::new(&colors, Some(&positions), skia_safe::TileMode::Clamp, None),
-            Interpolation::default(),
+            Interpolation {
+                in_premul: skia_safe::gradient::interpolation::InPremul::Yes,
+                ..Default::default()
+            },
         ),
         None,
     )
@@ -992,6 +1074,37 @@ fn compile_layer(
 mod tests {
     use super::*;
     use crate::ffi;
+    #[test]
+    fn css_corners_follow_the_box_and_missing_stops_interpolate() {
+        let r = Rect::from_wh(400., 300.);
+        assert_eq!(direction("to bottom right", r), Some((0.6, 0.8)));
+        assert_eq!(direction("to left top", r), Some((-0.6, -0.8)));
+        let (_, pos) =
+            gradient_stops(&["red", "blue", "black 60%", "white 100px", "purple"], 200.).unwrap();
+        assert_eq!(pos, vec![0., 0.3, 0.6, 0.6, 1.]);
+        assert!(linear_gradient("linear-gradient(.25turn, red, blue)", r).is_some());
+    }
+
+    #[test]
+    fn transparent_background_and_layered_gradients() {
+        let mut s = scene(1, 0, 3);
+        s.strings.push("webscene-bg-v2\tlinear-gradient(to bottom right, transparent, transparent),radial-gradient(circle at 25% 25%, red, transparent 50%),linear-gradient(blue,blue)\trepeat\t0% 0%\tauto".into());
+        s.commands.push(Command {
+            kind: 21,
+            width: 40.,
+            height: 40.,
+            rgba: 0,
+            ..Default::default()
+        });
+        let picture = dom(&s, false, &mut SvgCache::default()).unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((40, 40)).unwrap();
+        surface.canvas().draw_picture(picture, None, None);
+        let pixels = surface.peek_pixels().unwrap();
+        let center = pixels.get_color((10, 10));
+        assert!(center.r() > 240 && center.a() == 255);
+        assert_eq!(pixels.get_color((39, 39)), Color::BLUE);
+    }
+
     fn scene(revision: u64, base: u64, flags: u32) -> Scene {
         Scene {
             header: ffi::webscene_scene_header {

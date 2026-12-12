@@ -33,6 +33,7 @@ unicode-bidi = "0.3"
 bindgen = "0.72"
 
 [dev-dependencies]
+serde_json = "1"
 ferroui-desktop = "=0.5.0"
 ferroui-headless = "=0.5.0"
 ferroui-themes-simple = "=0.5.0"

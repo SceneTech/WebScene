@@ -172,19 +172,53 @@ real V8 document execution, rendering, input dispatch, resize, reload, and contr
 attach/detach/teardown. The library can also be driven without FerroUI through
 `Engine`, for custom presentation or offscreen rendering.
 
-## Compare a reviewed dashboard fixture
+## Compare reviewed HTML fixtures
 
-The `compare` example drives the Solstice fixture from Genome. It renders a
-1080 × 720 document, clicks its period selector and writes two PNGs and DOM
-measurements. It loads only the supplied document in memory. Use trusted test
-data only. The native engine executes JavaScript in the host process.
+Use trusted local test data only. The native engine executes JavaScript and
+the examples deliberately restrict resource loading to one in-memory document.
+A fixture sets `window.__webSceneComponentReady = true` when its DOM is ready.
 
 ```sh
 export WEBSCENE_NATIVE_ENGINE_LIBRARY="$(python3 tool/fetch_runtime.py)"
-cargo run --locked --example compare -- /path/to/solstice.html /tmp/captures
+cargo build --locked --example compare --example stream
+cargo test --locked -- --include-ignored
+target/debug/examples/compare /path/to/solstice.html /tmp/captures
+target/debug/examples/compare /path/to/relay.html /tmp/relay 979 144 1080 720
 ```
 
-Use Genome's `scripts/prototypes/compare.mjs` to check the PNGs and region
-bounds against FerroUI's browser WebView adapter. The probe waits for the
-fixture's component-ready signal. Its click coordinates and expected states
-are specific to this fixture.
+The optional arguments are the click coordinates followed by viewport width
+and height, in CSS pixels. Defaults preserve the Solstice probe. The PNG names
+`webscene-week.png` and `webscene-month.png` denote the initial and clicked
+states. Console measurements report the actual `data-view` or `data-period`
+and the rectangles of tagged regions. The presenter supports stacked linear
+gradients, diagonal directions, angle units, implicit stops, pixel stops and
+circular gradients with a percentage center when supplied as a scene layer.
+Support also depends on which CSS the installed native runtime publishes.
+
+## Drive a local frame from a desktop host
+
+The `stream` example owns the native engine in a child process. This lets a
+desktop host consume the rendered frames without linking two versions of
+FerroUI and Skia. It is a trusted developer tool with a script command.
+Do not expose its input as a service or use it for unreviewed content.
+
+Send one JSON object per line on stdin. The first object contains integer
+`width` and `height` and a string `html` (maximum 1 MiB). Subsequent messages
+use one of the following formats.
+
+```json
+{"pointer":[2,1,979,144,0,0]}
+{"pointer":[3,0,979,144,0,0]}
+{"key":[true,80,0]}
+{"key":[false,80,0]}
+{"text":"example"}
+{"script":"console.log(document.title)"}
+{"reset":true}
+```
+
+Pointer values follow Engine::pointer (kind, flags, x, y, dx, dy). Keyboard
+values are down, key code and modifiers. Closing stdin ends the process.
+Each stdout record has a little-endian 32-bit prefix. Bit 31 identifies
+a UTF-8 diagnostic. The remaining 31 bits give the byte count. Image records
+are packed RGBA8 rows of a frame composited over white. Only changed scenes
+publish pixels. Continue draining stdout while sending input.

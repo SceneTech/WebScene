@@ -2164,7 +2164,6 @@
             local_context,
             js_string(isolate, message_channel_bootstrap.c_str())).ToLocalChecked();
         message_channel_script->Run(local_context).ToLocalChecked();
-        install_file_system_access_api(local_context);
         install_crypto_globals(local_context, global);
         install_indexeddb(local_context);
         install_clipboard_api(local_context);
@@ -2178,6 +2177,8 @@
         install_tree_walker_platform(local_context);
         install_custom_elements_platform(local_context);
         install_fetch_globals(local_context);
+        // FileSystemWritableFileStream inherits WritableStream from the fetch bootstrap.
+        install_file_system_access_api(local_context);
         install_intersection_observer_polyfill(local_context);
         install_web_api_compatibility(local_context);
         static_cast<void>(frame_body);

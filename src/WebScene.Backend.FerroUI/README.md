@@ -181,7 +181,9 @@ attach/detach/teardown. The library can also be driven without FerroUI through
 
 Use trusted local test data only. The native engine executes JavaScript and
 the examples deliberately restrict resource loading to one in-memory document.
-A fixture sets `window.__webSceneComponentReady = true` when its DOM is ready.
+Both examples display ordinary HTML after the window load event. A component
+that needs more time can set `window.__webSceneComponentReady = false` during
+startup and change it to `true` when ready. Each reset applies the same rule.
 
 ```sh
 export WEBSCENE_NATIVE_ENGINE_LIBRARY="$(python3 tool/fetch_runtime.py)"

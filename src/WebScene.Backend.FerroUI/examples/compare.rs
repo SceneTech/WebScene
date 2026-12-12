@@ -9,7 +9,7 @@ use std::{
 use webscene::{Engine, RuntimeOptions};
 
 mod support;
-use support::{Document, URL};
+use support::Document;
 
 fn capture(engine: &mut Engine, folder: &std::path::Path, state: &str, size: (i32, i32)) {
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -71,7 +71,7 @@ fn main() {
     opts.resource_loader = Arc::new(Document(source));
     let mut engine = Engine::new(opts).unwrap();
     engine.resize(size.0 as f64, size.1 as f64, 1.).unwrap();
-    engine.load_url(URL).unwrap();
+    support::load_document(&mut engine).unwrap();
     capture(&mut engine, &folder, "week", size);
     let before = engine.scene().unwrap().revision();
     engine.pointer(2, 1, click.0, click.1, 0., 0.).unwrap();

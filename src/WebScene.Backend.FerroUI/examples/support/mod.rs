@@ -1,6 +1,6 @@
 use webscene::{ResourceLoader, ResourceRequest, ResourceResponse};
 pub struct Document(pub Vec<u8>);
-pub const URL: &str = "https://fixture.invalid/index.html";
+const URL: &str = "https://fixture.invalid/index.html";
 impl ResourceLoader for Document {
     fn load(&self, request: &ResourceRequest) -> Result<ResourceResponse, String> {
         if request.url == URL && request.method == "GET" {
@@ -11,6 +11,23 @@ impl ResourceLoader for Document {
             Err("only the in-memory fixture is available".into())
         }
     }
+}
+
+// These hosts accept complete HTML pages as well as WebScene components.
+// Keep the original bytes intact. Let the page opt into asynchronous startup
+// by defining the component flag before the load event.
+pub fn load_document(engine: &mut webscene::Engine) -> Result<(), webscene::Error> {
+    engine.load_url(URL)?;
+    engine.execute_script(
+        r#"(() => {
+        const ready = () => {
+            if (typeof globalThis.__webSceneComponentReady === 'undefined')
+                globalThis.__webSceneComponentReady = true;
+        };
+        if (document.readyState === 'complete') ready();
+        else window.addEventListener('load', ready, { once: true });
+    })()"#,
+    )
 }
 
 // Match the live stream format in captures so Skia uses the same blending path.

@@ -87,8 +87,13 @@ color scheme. `execute_script` queues work asynchronously; applications that nee
 to sequence native input after a script should wait for an application-level
 acknowledgement.
 
-`close()` stops the timer and synchronously destroys the engine. Detaching hides
-the engine and stops its timer; reattaching resumes it. Dropping a view also stops
+`close()` stops the timer and synchronously destroys the engine. By default, detaching
+pauses the engine and reattaching resumes the same document. For transient
+previews call `view.set_close_when_hidden(true)`. Detaching then closes the
+engine immediately. Effective invisibility closes it on the next timer tick.
+After either event, `is_open()` is false. Use `open` and `load_url` to play again.
+If panning clips the entire control without changing its visibility, the
+canvas owner must call `close()` when the intersection becomes empty. Dropping a view also stops
 its timer. The loaded native module stays resident because V8 owns process-wide
 state. A process can use multiple engines from one native library, but cannot
 switch between runtime builds.

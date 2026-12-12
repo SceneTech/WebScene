@@ -196,7 +196,10 @@ fn shape_paragraph(
                 segments.reverse();
             }
             for (start, end, face) in segments {
-                let font = Font::new(face.clone(), size);
+                let mut font = Font::new(face.clone(), size);
+                // Keep HarfBuzz fractional advances when Skia rasterizes glyphs.
+                // Whole-pixel origins visibly change spacing at small UI sizes.
+                font.set_subpixel(true);
                 let (_, metrics) = font.metrics();
                 ascent = ascent.max(-metrics.ascent);
                 descent = descent.max(metrics.descent);

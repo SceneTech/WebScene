@@ -2894,6 +2894,19 @@ void native_document::append_scene(
     if(paint_self && checkbox_input) {
         const auto& control=node.form_control();
         const bool checked=control.checkedness_initialized?control.checkedness:node.attributes.contains("checked");
+        // A native unchecked box still has an outline, even when the
+        // CSS border is zero. Keep the frame within the widget's own bounds.
+        const auto side = std::min(node.layout.width, node.layout.height);
+        if (side > 2.0F) {
+            const auto left = node.layout.x + (node.layout.width - side) * 0.5F;
+            const auto top = node.layout.y + (node.layout.height - side) * 0.5F;
+            commands.push_back(webscene_scene_command{
+                10U, 0U, left, top, side, side, with_opacity(0x767676FFU),
+                node.id, 2, 2, 2, 2, 0});
+            commands.push_back(webscene_scene_command{
+                10U, 0U, left + 1, top + 1, side - 2, side - 2,
+                with_opacity(0xFFFFFFFFU), node.id, 1, 1, 1, 1, 0});
+        }
         if(control.indeterminate) {
             const auto size=std::min(node.layout.width,node.layout.height);
             const auto x=node.layout.x+(node.layout.width-size)*0.5F;

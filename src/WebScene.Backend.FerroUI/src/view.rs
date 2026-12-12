@@ -588,7 +588,9 @@ mod tests {
              document.addEventListener('input', e => console.log('CONTROL_TEXT_OK', e.target.value));
              document.addEventListener('wheel', e => console.log('CONTROL_WHEEL', e.deltaX, e.deltaY));
              window.addEventListener('resize', () => console.log('CONTROL_RESIZE', innerWidth, innerHeight));
-             console.log('CONTROL_LISTENERS_READY');",
+             const editorRect = document.getElementById('editor').getBoundingClientRect();
+             console.log('CONTROL_LISTENERS_READY', editorRect.x + editorRect.width / 2,
+                         editorRect.y + editorRect.height / 2);",
         )
         .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -637,16 +639,24 @@ mod tests {
             window.capture_rendered_frame();
             std::thread::sleep(Duration::from_millis(16));
         }
-        window.mouse_down(
-            Point::new(400.0, 210.0),
-            MouseButton::Left,
-            RawInputModifiers::empty(),
-        );
-        window.mouse_up(
-            Point::new(400.0, 210.0),
-            MouseButton::Left,
-            RawInputModifiers::empty(),
-        );
+        // Locate the actual text field. The line boxes above it can vary
+        // between platform fonts and native runtime versions.
+        let editor = messages
+            .borrow()
+            .iter()
+            .find_map(|message| {
+                let diagnostic: serde_json::Value = serde_json::from_str(message).ok()?;
+                let mut parts = diagnostic["message"].as_str()?.split(" | ");
+                if parts.next()? != "CONTROL_LISTENERS_READY" {
+                    return None;
+                }
+                let x: f64 = parts.next()?.parse().ok()?;
+                let y: f64 = parts.next()?.parse().ok()?;
+                (x > 0. && x < 960. && y > 0. && y < 680.).then_some(Point::new(x, y))
+            })
+            .expect("editor center must be visible in the test window");
+        window.mouse_down(editor, MouseButton::Left, RawInputModifiers::empty());
+        window.mouse_up(editor, MouseButton::Left, RawInputModifiers::empty());
         window.key_text_input("é🙂");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {

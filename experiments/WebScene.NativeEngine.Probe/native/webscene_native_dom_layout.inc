@@ -1,3 +1,13 @@
+// A non-replaced inline with a single text run paints its vertical padding
+// outside the line box. Keep the decorated box for paint and hit-testing.
+static bool padded_inline_text(const dom_node& node)
+{
+    return node.style.display == display_mode::inline_flow
+        && (node.style.padding_top.value > 0 || node.style.padding_bottom.value > 0)
+        && node.children.size() == 1
+        && node.children.front()->kind == dom_node_kind::text;
+}
+
 struct resolved_native_grid_named_placement final {
     bool has_row{false};
     bool has_column{false};
@@ -1575,7 +1585,7 @@ void native_document::layout_children(dom_node& parent)
             // Inline-block and inline-table descendants are atomic inline
             // boxes. Flattening their text into the surrounding line discards
             // their own padding, background, and border geometry.
-            if (node.style.display != display_mode::inline_flow) return false;
+            if (node.style.display != display_mode::inline_flow || padded_inline_text(node)) return false;
             const auto append_generated_whitespace = [&](const auto& pseudo) {
                 if (!pseudo_generates_box(pseudo)) return true;
                 // Whitespace-only generated inline content is a line-breaking
@@ -3829,6 +3839,11 @@ void native_document::layout_children(dom_node& parent)
                 y,
                 width,
                 height};
+            if (inline_flow && padded_inline_text(*child)) {
+                assigned.height = intrinsic_height;
+                assigned.y -= resolve_vertical_padding(
+                    *child, child->style.padding_top, content.height, 0);
+            }
             cursor += margin_left + width + margin_right + justify_gap;
             if (flex_container && parent.style.flex_wrap) ++placed_in_wrapped_line;
         } else {
@@ -5178,6 +5193,12 @@ float native_document::compute_intrinsic_size(
             if (child->style.display == display_mode::none
                 || is_out_of_flow(child->style.position)
                 || (flex_container && is_collapsible_whitespace_text(*child))) continue;
+            if (!horizontal && inline_flow && padded_inline_text(*child)) {
+                const auto strut = resolved_line_height(node, resolved_font_size(node));
+                const auto line = resolved_line_height(*child, resolved_font_size(*child));
+                result = std::max({result, strut, line});
+                continue;
+            }
             const auto child_size = intrinsic_size(*child, horizontal, available);
             const auto child_margin = horizontal
                 ? resolve_length(*child, child->style.margin_left, available, 0)

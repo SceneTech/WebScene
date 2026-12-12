@@ -4840,9 +4840,9 @@ float native_document::compute_intrinsic_size(
                 widest_label,
                 measure_text_width(option_label(*option), node));
         }
-        // Reserve a compact native disclosure affordance in addition to the
-        // widest option. This state exists only for an actual SELECT element.
-        return constrain(widest_label + font_size * 1.75F + padding);
+        // A collapsed menu reserves a fixed disclosure button independent
+        // of the label font. Round up so the widest option fits.
+        return constrain(std::ceil(widest_label) + 20.0F + padding);
     }
     if (node.tag == "input") {
 #if defined(WEBSCENE_NATIVE_ENGINE_INTRINSIC_SIZE_BRANCH_BENCHMARK)
@@ -4884,7 +4884,16 @@ float native_document::compute_intrinsic_size(
         // replaced-element contribution must survive that measurement pass.
         // Portaled time controls rely on this before a max-width cap is
         // applied to the wrapper and used to size its portaled listbox.
-        return constrain(columns * measure_text_width("0", node) + padding);
+        const auto run = measure_run("0", resolved_font_family(node), font_size,
+            resolved_font_weight(node), resolved_letter_spacing(node), resolved_word_spacing(node));
+        const auto average = run.average_character_width;
+        const auto maximum = run.maximum_character_width;
+        // Reserve room for a wide glyph alongside average-width characters.
+        // Old shapers and fonts without usable metrics keep the fallback.
+        if (std::isfinite(average) && average > 0 && std::isfinite(maximum) && maximum >= average) {
+            return constrain(std::ceil((columns - 1) * average) + std::round(maximum) + padding);
+        }
+        return constrain(columns * run.text.advance_width + padding);
     }
     if (node.tag == "img" && node.replaced_image().complete) {
         const auto& image = node.replaced_image();

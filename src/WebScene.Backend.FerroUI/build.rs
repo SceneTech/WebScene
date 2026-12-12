@@ -8,6 +8,7 @@ fn main() {
         .allowlist_function("webscene_interop_result_release_v3")
         .allowlist_function("webscene_scene_(release|acknowledge)")
         .allowlist_type("webscene_(scene_view|engine_options|input_event|text_metrics)")
+        .allowlist_type("webscene_text_metrics_with_font")
         .allowlist_var("WEBSCENE_(INPUT_.*|DIAGNOSTIC_.*)")
         .dynamic_library_name("NativeApi")
         .dynamic_link_require_all(true)

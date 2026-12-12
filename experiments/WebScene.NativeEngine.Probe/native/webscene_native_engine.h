@@ -1601,6 +1601,15 @@ typedef struct webscene_text_metrics {
     float actual_bounding_box_descent;
 } webscene_text_metrics;
 
+/* Optional tail on the engine-owned measurement buffer. Hosts may write
+ * these two widths in CSS pixels only when the incoming struct_size covers
+ * the complete extension. Zero retains the digit-width fallback. */
+typedef struct webscene_text_metrics_with_font {
+    webscene_text_metrics text;
+    float average_character_width;
+    float maximum_character_width;
+} webscene_text_metrics_with_font;
+
 /*
  * Synchronous host text shaper used by native layout. Layout and paint must
  * consume the same glyph advances; otherwise kerning, combining marks, font

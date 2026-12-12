@@ -9,6 +9,8 @@ use std::{cell::RefCell, collections::HashMap, ffi::c_void};
 #[derive(Clone)]
 pub(crate) struct ShapedText {
     blob: Option<TextBlob>,
+    pub(crate) average_width: f32,
+    pub(crate) maximum_width: f32,
     width: f32,
     ascent: f32,
     descent: f32,
@@ -149,6 +151,8 @@ fn shape_paragraph(
     let Some(primary) = primary else {
         return ShapedText {
             blob: None,
+            average_width: 0.0,
+            maximum_width: 0.0,
             width: 0.0,
             ascent: 0.0,
             descent: 0.0,
@@ -215,6 +219,8 @@ fn shape_paragraph(
     }
     ShapedText {
         blob: builder.make(),
+        average_width: metrics.avg_char_width,
+        maximum_width: metrics.max_char_width,
         width: x,
         ascent,
         descent,

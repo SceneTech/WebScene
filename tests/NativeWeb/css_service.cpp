@@ -990,6 +990,32 @@ int main(int argc,char** argv) {
     }
     {
         using namespace webscene_native;
+        // A host implementing the original callback may return only the
+        // width of "0". Newer hosts can supply font-wide metrics as well.
+        const auto shape = [](void* data, const char*, size_t, const char*, size_t,
+                float, int32_t, float, float, webscene_text_metrics* result) -> uint8_t {
+            result->advance_width = 9;
+            result->ascent = 10;
+            result->descent = 3;
+            if (*static_cast<bool*>(data) && result->struct_size >= sizeof(webscene_text_metrics_with_font)) {
+                auto* run = reinterpret_cast<webscene_text_metrics_with_font*>(result);
+                run->average_character_width = 7.25F;
+                run->maximum_character_width = 30;
+            }
+            return 1;
+        };
+        for (bool extended : {false, true}) {
+            native_document doc(shape, &extended);
+            auto& field = doc.create_element("input");
+            field.attributes["type"] = "search";
+            field.style.display = display_mode::inline_block;
+            doc.append_child(doc.body(), field);
+            doc.layout(600, 200);
+            if (field.layout.width != (extended ? 168 : 180)) return 240;
+        }
+    }
+    {
+        using namespace webscene_native;
         native_document doc;
         auto& label = doc.create_element("div");
         label.style.overflow_x = overflow_mode::hidden;

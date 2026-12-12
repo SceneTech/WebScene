@@ -806,7 +806,8 @@ unsafe extern "C" fn measure(
     metrics: *mut ffi::webscene_text_metrics,
 ) -> u8 {
     std::panic::catch_unwind(|| {
-        let Some(metrics) = metrics.as_mut() else {
+        let buffer = metrics;
+        let Some(metrics) = buffer.as_mut() else {
             return 0;
         };
         if (metrics.struct_size as usize) < size_of::<ffi::webscene_text_metrics>() {
@@ -832,6 +833,13 @@ unsafe extern "C" fn measure(
         metrics.actual_bounding_box_right = metrics.advance_width;
         metrics.actual_bounding_box_ascent = metrics.ascent;
         metrics.actual_bounding_box_descent = metrics.descent;
+        // Released ABI 3 runtimes supply only the original prefix. The
+        // engine zero-initializes and advertises the optional tail by size.
+        if metrics.struct_size as usize >= size_of::<ffi::webscene_text_metrics_with_font>() {
+            let extended = &mut *buffer.cast::<ffi::webscene_text_metrics_with_font>();
+            extended.average_character_width = p.average_width;
+            extended.maximum_character_width = p.maximum_width;
+        }
         1
     })
     .unwrap_or(0)

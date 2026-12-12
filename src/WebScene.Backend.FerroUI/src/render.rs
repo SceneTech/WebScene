@@ -140,6 +140,66 @@ fn unsupported(what: &str, kind: u32) -> Error {
         "FerroUI presenter does not support {what} command {kind}"
     ))
 }
+// Match the native DOM clip resource flags, independent of canvas path flags.
+fn clip_shape(canvas: &Canvas, scene: &Scene, c: &Command, rounded: RRect) {
+    if c.flags & (1 << 31) == 0 {
+        canvas.clip_rrect(rounded, ClipOp::Intersect, true);
+        return;
+    }
+    let empty = || {
+        canvas.clip_rect(Rect::default(), ClipOp::Intersect, false);
+    };
+    let Some(mut path) = Path::from_svg(scene.string(c.flags & 0x0fff_ffff)) else {
+        return empty();
+    };
+    if c.flags & (1 << 30) != 0 {
+        path.set_fill_type(PathFillType::EvenOdd);
+    }
+    let relative = c.flags & (1 << 29) != 0;
+    let unit_box = c.flags & (1 << 28) != 0;
+    if unit_box && !(c.width > 0. && c.height > 0.) {
+        return empty();
+    }
+    if unit_box || relative {
+        let (sx, sy) = if unit_box {
+            (c.width, c.height)
+        } else {
+            (1., 1.)
+        };
+        let (x, y) = if relative { (c.x, c.y) } else { (0., 0.) };
+        path = path.with_transform(&matrix(&[sx, 0., 0., sy, x, y]));
+    }
+    canvas.clip_path(&path, ClipOp::Intersect, true);
+}
+
+fn backdrop_filter(resource: &str) -> Option<skia_safe::ImageFilter> {
+    use skia_safe::{color_filters, image_filters, ColorMatrix, TileMode};
+    let mut filter = None;
+    for (i, part) in resource
+        .strip_prefix("webscene-backdrop-v1\t")?
+        .split(';')
+        .enumerate()
+    {
+        let (kind, amount) = part.split_once('=')?;
+        let amount: f32 = amount.parse().ok()?;
+        if i >= 16 || !amount.is_finite() || amount < 0. {
+            return None;
+        }
+        filter = Some(match kind {
+            "blur" if amount <= 64. => {
+                image_filters::blur((amount, amount), TileMode::Clamp, filter, None)?
+            }
+            "saturate" if amount <= 10. => {
+                let mut m = ColorMatrix::default();
+                m.set_saturation(amount);
+                image_filters::color_filter(color_filters::matrix(&m, None), filter, None)?
+            }
+            _ => return None,
+        });
+    }
+    filter
+}
+
 fn dom(
     scene: &Scene,
     foreground: bool,
@@ -169,7 +229,28 @@ fn dom(
             }
             12 => {
                 canvas.save();
-                canvas.clip_rrect(rounded, ClipOp::Intersect, true);
+                clip_shape(canvas, scene, c, rounded);
+            }
+            48 => {
+                if foreground
+                    && c.x.is_finite()
+                    && c.y.is_finite()
+                    && c.width > 0.
+                    && c.height > 0.
+                    && c.width * c.height <= 67_108_864.
+                {
+                    if let Some(filter) = backdrop_filter(scene.string(c.flags)) {
+                        let count = canvas.save();
+                        canvas.clip_rrect(rounded, ClipOp::Intersect, true);
+                        let bounds = rect(c);
+                        canvas.save_layer(
+                            &skia_safe::canvas::SaveLayerRec::default()
+                                .bounds(&bounds)
+                                .backdrop(&filter),
+                        );
+                        canvas.restore_to_count(count);
+                    }
+                }
             }
             15 => {
                 canvas.save();
@@ -1183,6 +1264,76 @@ mod tests {
         renderer.frame.draw(s.canvas());
         s.peek_pixels().unwrap().get_color((x, y))
     }
+    #[test]
+    fn polygon_clip_uses_object_bounds_and_clips_invalid_paths() {
+        let mut s = scene(1, 0, 3);
+        s.strings
+            .push(crate::scene::Resource::Text("M0 0 L1 0 L0 1 Z".into()));
+        s.commands.push(Command {
+            kind: 12,
+            flags: 0xb000_0000,
+            x: 10.,
+            y: 10.,
+            width: 20.,
+            height: 20.,
+            ..Default::default()
+        });
+        s.commands.push(Command {
+            kind: 9,
+            rgba: 0xff0000ff,
+            width: 40.,
+            height: 40.,
+            ..Default::default()
+        });
+        let mut r = Renderer::default();
+        r.apply(&s).unwrap();
+        assert_eq!(pixel(&r, 12, 12), Color::RED);
+        assert_eq!(pixel(&r, 25, 25), Color::TRANSPARENT);
+        assert_eq!(pixel(&r, 2, 2), Color::TRANSPARENT);
+        s.strings[0] = crate::scene::Resource::Text("broken".into());
+        r = Renderer::default();
+        r.apply(&s).unwrap();
+        assert_eq!(pixel(&r, 12, 12), Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn backdrop_blends_only_inside_its_bounds() {
+        assert!(backdrop_filter("webscene-backdrop-v1\tblur=65").is_none());
+        assert!(backdrop_filter("webscene-backdrop-v1\tblur=3;saturate=NaN").is_none());
+        let mut s = scene(1, 0, 3);
+        s.strings.push(crate::scene::Resource::Text(
+            "webscene-backdrop-v1\tblur=3;saturate=1".into(),
+        ));
+        s.commands.push(Command {
+            kind: 9,
+            rgba: 0xff0000ff,
+            width: 40.,
+            height: 40.,
+            ..Default::default()
+        });
+        s.commands.push(Command {
+            kind: 9,
+            rgba: 0x0000ffff,
+            x: 20.,
+            width: 20.,
+            height: 40.,
+            ..Default::default()
+        });
+        s.commands.push(Command {
+            kind: 48,
+            x: 5.,
+            y: 5.,
+            width: 30.,
+            height: 30.,
+            ..Default::default()
+        });
+        let mut r = Renderer::default();
+        r.apply(&s).unwrap();
+        assert_eq!(pixel(&r, 19, 1), Color::RED);
+        let edge = pixel(&r, 19, 20);
+        assert!(edge.r() > 0 && edge.b() > 0, "{edge:?}");
+    }
+
     #[test]
     fn raster_scene_resources_survive_the_lease_and_respect_the_clip() {
         let mut source = skia_safe::surfaces::raster_n32_premul((4, 2)).unwrap();

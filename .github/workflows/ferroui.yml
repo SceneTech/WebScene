@@ -43,6 +43,8 @@ jobs:
         run: cargo package --locked
       - name: Lints
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test package verification
+        run: python3 -B tool/test_fetch_runtime.py
       - name: Fetch the released native runtime
         run: |
           python3 tool/fetch_runtime.py > runtime-path.txt

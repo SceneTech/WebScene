@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch the pinned NuGet native runtime, verify its manifest, and print its library path."""
+"""Verify a native runtime from NuGet or a local build and print its library path."""
 import argparse
 import hashlib
 import io
@@ -10,38 +10,79 @@ import urllib.request
 import zipfile
 
 VERSION = "1.0.37"
+LIBRARIES = {
+    "osx": "libwebscene_native_engine.dylib",
+    "linux": "libwebscene_native_engine.so",
+    "win": "webscene_native_engine.dll",
+}
+RIDS = {f"{system}-{arch}" for system in LIBRARIES for arch in ("arm64", "x64")}
+
+
+def install(archive, rid, version, output, local=False):
+    if rid not in RIDS:
+        raise ValueError(f"Unsupported runtime identifier: {rid}")
+    prefix = f"runtimes/{rid}/native/"
+    manifest_name = "webscene-native-runtime.json"
+    manifest = json.loads(archive.read(prefix + manifest_name))
+    expected = {
+        "schemaVersion": 2,
+        "packageVersion": version,
+        "runtimeIdentifier": rid,
+        "abiVersion": 3,
+        "configuration": "Release",
+    }
+    for key, value in expected.items():
+        if manifest.get(key) != value:
+            raise ValueError(f"Unexpected {key}: {manifest.get(key)!r}, expected {value!r}")
+    assets = [
+        ("fileName", "sha256", LIBRARIES[rid.split("-")[0]]),
+        ("icuFileName", "icuSha256", "icudtl.dat"),
+        ("snapshotFileName", "snapshotSha256", "webscene_bootstrap_snapshot.bin"),
+        ("snapshotMetadataFileName", "snapshotMetadataSha256", "webscene_bootstrap_snapshot.meta"),
+    ]
+    files = {}
+    for file_key, hash_key, name in assets:
+        if manifest.get(file_key) != name or archive.namelist().count(prefix + name) != 1:
+            raise ValueError(f"Invalid runtime asset: {name}")
+        data = archive.read(prefix + name)
+        if hashlib.sha256(data).hexdigest() != manifest[hash_key].lower():
+            raise ValueError(f"Checksum mismatch: {name}")
+        files[name] = data
+    # PR and release builds may have identical version strings. Never mix
+    # their libraries, ICU data and startup snapshots in one directory.
+    metadata = json.dumps(manifest, sort_keys=True).encode()
+    if local:
+        destination = output / "build" / hashlib.sha256(metadata).hexdigest() / rid
+    else:
+        destination = output / VERSION / rid
+    destination.mkdir(parents=True, exist_ok=True)
+    for name, data in files.items():
+        (destination / name).write_bytes(data)
+    (destination / manifest_name).write_bytes(metadata)
+    return destination / manifest["fileName"]
 
 
 def main():
     system = {"Darwin": "osx", "Linux": "linux", "Windows": "win"}.get(platform.system())
-    arch = {"aarch64": "arm64", "arm64": "arm64", "AMD64": "x64", "x86_64": "x64"}.get(platform.machine())
+    arch = {"aarch64": "arm64", "arm64": "arm64", "amd64": "x64", "x86_64": "x64"}.get(platform.machine().lower())
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rid", default=f"{system}-{arch}", choices=["osx-arm64", "osx-x64", "linux-arm64", "linux-x64", "win-arm64", "win-x64"])
+    parser.add_argument("--rid", default=f"{system}-{arch}", choices=sorted(RIDS))
     parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parents[1] / "target" / "runtime")
+    parser.add_argument("--package", type=Path, help="Local NuGet package from a trusted native build")
+    parser.add_argument("--version", help="Expected package version, required with --package")
     args = parser.parse_args()
-    destination = args.output.resolve() / VERSION / args.rid
-    package = f"webscene.nativeengine.runtime.{args.rid}"
-    url = f"https://api.nuget.org/v3-flatcontainer/{package}/{VERSION}/{package}.{VERSION}.nupkg"
-    with urllib.request.urlopen(url, timeout=120) as response:
-        archive = zipfile.ZipFile(io.BytesIO(response.read()))
-    prefix = f"runtimes/{args.rid}/native/"
-    manifest = json.loads(archive.read(prefix + "webscene-native-runtime.json"))
-    if manifest["packageVersion"] != VERSION or manifest["abiVersion"] != 3:
-        raise ValueError("Unexpected native runtime manifest")
-    files = {}
-    for file_key, hash_key in [("fileName", "sha256"), ("icuFileName", "icuSha256"), ("snapshotFileName", "snapshotSha256"), ("snapshotMetadataFileName", "snapshotMetadataSha256")]:
-        name = manifest[file_key]
-        if Path(name).name != name:
-            raise ValueError("Invalid runtime file name")
-        data = archive.read(prefix + name)
-        if hashlib.sha256(data).hexdigest().lower() != manifest[hash_key].lower():
-            raise ValueError(f"Checksum mismatch: {name}")
-        files[name] = data
-    destination.mkdir(parents=True, exist_ok=True)
-    for name, data in files.items():
-        (destination / name).write_bytes(data)
-    (destination / "webscene-native-runtime.json").write_text(json.dumps(manifest), encoding="utf-8")
-    print(destination / manifest["fileName"])
+    if bool(args.package) != bool(args.version):
+        parser.error("--package and --version must be supplied together")
+    if args.rid not in RIDS:
+        parser.error("Cannot determine the runtime identifier, specify --rid")
+    source = args.package
+    if not source:
+        package = f"webscene.nativeengine.runtime.{args.rid}"
+        url = f"https://api.nuget.org/v3-flatcontainer/{package}/{VERSION}/{package}.{VERSION}.nupkg"
+        with urllib.request.urlopen(url, timeout=120) as response:
+            source = io.BytesIO(response.read())
+    with zipfile.ZipFile(source) as archive:
+        print(install(archive, args.rid, args.version or VERSION, args.output.resolve(), bool(args.package)))
 
 
 if __name__ == "__main__":

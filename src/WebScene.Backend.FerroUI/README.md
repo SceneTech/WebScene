@@ -154,6 +154,36 @@ The WebScene NuGet package supplies the native engine binaries. Ship the matchin
 1.0.37 runtime files with your application and pass their native library path
 through `RuntimeOptions`.
 
+### Test a candidate package before publishing
+
+From the repository checkout, use a trusted native package built from this
+commit. The local package flag requires an expected version. The loader
+checks the target, release configuration, ABI and four payload hashes before
+writing files. It separates build outputs by manifest digest so a candidate
+cannot replace the pinned release of the same version. The hashes verify
+consistency with the manifest, not the identity of the package publisher.
+
+```sh
+export WEBSCENE_NATIVE_ENGINE_LIBRARY="$(python3 tool/fetch_runtime.py \
+  --package "$NUPKG" --version "$PACKAGE_VERSION")"
+cargo test --locked --all-targets -- --include-ignored --test-threads=1
+cargo build --locked --example stream
+python3 tool/check_stream.py
+```
+
+The check drives an actual renderer process through a responsive grid,
+a checked filter, a modal confirmation, a changed count and a reset. It
+measures the grid bounds and checkbox pixels, compares the reset pixels
+and checks clean exit. It writes five PNGs to `target/frame-check`. This
+check specifically needs the new native fixes. A 1.0.37 library can pass
+the base integration tests and fail this check.
+
+The **NuGet packages** workflow offers `check_frames` for manual branch builds
+with publishing disabled. It consumes the native artifacts from that run on
+Linux x64, Windows x64 and macOS arm64, then saves the runtime manifests
+and playback screenshots. The optional job exercises the standalone presenter
+and helper. Desktop application embedding requires separate testing.
+
 ## Validation
 
 ```sh

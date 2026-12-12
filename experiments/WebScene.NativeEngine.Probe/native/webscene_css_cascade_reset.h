@@ -264,7 +264,26 @@ inline void reset_cascaded_style(dom_node& node,
                 }
             }
         }
-        if ((node.style.inline_property_mask & inline_font_weight) == 0U) node.style.font_weight = 0;
+        // Seed HTML defaults before author rules. Do this on every reset so
+        // removing a class restores the defaults without changing inline styles.
+        if (node.tag == "button" && (node.style.inline_property_mask & inline_text_align) == 0U) {
+            node.style.mutable_textual().text_align = "center";
+        }
+        if ((node.style.inline_property_mask & inline_font_weight) == 0U) {
+            const bool heading = node.tag.size() == 2 && node.tag[0] == 'h'
+                && node.tag[1] >= '1' && node.tag[1] <= '6';
+            node.style.font_weight = heading ? 700 : 0;
+            if (node.tag == "b" || node.tag == "strong") {
+                int weight = 400;
+                for (auto* parent = node.parent; parent; parent = parent->parent) {
+                    if (parent->style.font_weight > 0) {
+                        weight = parent->style.font_weight;
+                        break;
+                    }
+                }
+                node.style.font_weight = weight < 350 ? 400 : weight < 550 ? 700 : std::max(weight, 900);
+            }
+        }
         node.style.isolation_stacking_context = false;
         node.style.will_change_stacking_context = false;
         if ((node.style.inline_property_mask & inline_line_height) == 0U) node.style.line_height = -1;

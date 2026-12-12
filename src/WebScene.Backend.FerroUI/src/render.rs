@@ -342,7 +342,15 @@ impl SvgCache {
         };
         let save = canvas.save();
         canvas.rotate(rotation, Some(destination.center()));
-        canvas.draw_image_rect(&image, None, destination, &Paint::default());
+        // Combine the 2x raster samples at CSS pixel scale. Nearest sampling
+        // drops three out of four samples and leaves jagged paths and text.
+        canvas.draw_image_rect_with_sampling_options(
+            &image,
+            None,
+            destination,
+            skia_safe::FilterMode::Linear,
+            &Paint::default(),
+        );
         canvas.restore_to_count(save);
         Ok(())
     }
@@ -1026,6 +1034,22 @@ mod tests {
         renderer.frame.draw(s.canvas());
         s.peek_pixels().unwrap().get_color((x, y))
     }
+    #[test]
+    fn svg_half_pixel_edge_preserves_coverage() {
+        let mut surface = skia_safe::surfaces::raster_n32_premul((4, 4)).unwrap();
+        surface.canvas().clear(Color::TRANSPARENT);
+        SvgCache::default().draw(
+            surface.canvas(),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="1.5" height="4"/></svg>"#,
+            Rect::from_wh(4., 4.),
+            0.,
+        ).unwrap();
+        let pixels = surface.peek_pixels().unwrap();
+        assert_eq!(pixels.get_color((0, 1)).a(), 255);
+        assert!((126..=129).contains(&pixels.get_color((1, 1)).a()));
+        assert_eq!(pixels.get_color((2, 1)).a(), 0);
+    }
+
     #[test]
     fn rounded_border_colors_paint_only_their_assigned_sides() {
         let mut s = scene(1, 0, 3);

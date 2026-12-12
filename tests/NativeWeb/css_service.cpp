@@ -1021,6 +1021,23 @@ int main(int argc,char** argv) {
     if(std::abs(view.layout.width-300)>.1f || std::abs(child_a.layout.width-150)>.1f ||
        std::abs(child_b.layout.width-150)>.1f) return 121;
     std::unordered_map<std::string,std::string> variable_root;
+    {
+        auto& title=styled_document.create_element("h1");
+        auto& emphasis=styled_document.create_element("strong");
+        auto& toggle=styled_document.create_element("button");
+        webscene_native::css::reset_cascaded_style(title,variable_root);
+        webscene_native::css::reset_cascaded_style(emphasis,variable_root);
+        webscene_native::css::reset_cascaded_style(toggle,variable_root);
+        if(title.style.font_weight!=700 || emphasis.style.font_weight!=700 ||
+           toggle.style.textual().text_align!="center") return 211;
+        title.style.font_weight=400;
+        title.style.inline_property_mask=property_mask("font-weight");
+        toggle.style.mutable_textual().text_align="left";
+        toggle.style.inline_property_mask=property_mask("text-align");
+        webscene_native::css::reset_cascaded_style(title,variable_root);
+        webscene_native::css::reset_cascaded_style(toggle,variable_root);
+        if(title.style.font_weight!=400 || toggle.style.textual().text_align!="left") return 212;
+    }
     const auto declare=[&](const std::string& name,const std::string& value,bool important=false) {
         webscene_native::css::property_result result;
         webscene_native::css::apply_declaration(styled_document,view,{name,value,important},variable_root,

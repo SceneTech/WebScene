@@ -171,3 +171,20 @@ ignored so CI and consumers must deliberately provide a runtime. They exercise
 real V8 document execution, rendering, input dispatch, resize, reload, and control
 attach/detach/teardown. The library can also be driven without FerroUI through
 `Engine`, for custom presentation or offscreen rendering.
+
+## Compare a reviewed dashboard fixture
+
+The `compare` example drives the Solstice fixture from Genome. It renders a
+1080 × 720 document, clicks its period selector and writes two PNGs and DOM
+measurements. It loads only the supplied document in memory. Use trusted test
+data only. The native engine executes JavaScript in the host process.
+
+```sh
+export WEBSCENE_NATIVE_ENGINE_LIBRARY="$(python3 tool/fetch_runtime.py)"
+cargo run --locked --example compare -- /path/to/solstice.html /tmp/captures
+```
+
+Use Genome's `scripts/prototypes/compare.mjs` to check the PNGs and region
+bounds against FerroUI's browser WebView adapter. The probe waits for the
+fixture's component-ready signal. Its click coordinates and expected states
+are specific to this fixture.

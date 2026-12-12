@@ -926,6 +926,82 @@ int main(int argc,char** argv) {
         doc.build_scene(commands, strings, bytes);
         if (commands.front().rgba != 0xFFCC00FFU) return 219;
     }
+    {
+        using namespace webscene_native;
+        native_document doc;
+        auto& label = doc.create_element("div");
+        const auto flex = [&](const char* value) {
+            return css::apply_flex_value(label, "flex", value, [](uint64_t) { return false; });
+        };
+        if (!flex("1") || label.style.flex_basis.unit != length_unit::percent ||
+            label.style.flex_basis.value != 0 || label.style.flex_grow != 1) return 231;
+        if (!flex("2 3") || label.style.flex_basis.unit != length_unit::percent ||
+            label.style.flex_shrink != 3 || label.style.flex_grow != 2) return 232;
+        if (!flex("2 35px") || label.style.flex_basis.unit != length_unit::pixels ||
+            label.style.flex_basis.value != 35 || label.style.flex_shrink != 1) return 233;
+        if (!flex("auto") || label.style.flex_basis.unit != length_unit::automatic) return 234;
+        if (css::normalize_effect_value("stroke-dasharray", "4px, 2 3%") != "4px, 2 3%" ||
+            css::normalize_effect_value("stroke-dasharray", "3,") ||
+            css::normalize_effect_value("stroke-dasharray", "3 -2") ||
+            css::normalize_effect_value("text-overflow", "initial") != "clip" ||
+            css::normalize_effect_value("text-overflow", "ellipsis") != "ellipsis" ||
+            css::normalize_effect_value("text-overflow", "none")) return 235;
+        auto& radio = doc.create_element("input");
+        radio.attributes["type"] = "radio";
+        radio.attributes["checked"] = "";
+        radio.style.width = radio.style.height = {20, length_unit::pixels};
+        radio.style.mutable_textual().accent_color = "#167252";
+        doc.append_child(doc.body(), radio);
+        std::vector<webscene_scene_command> commands;
+        std::vector<webscene_scene_string> strings;
+        std::vector<char> bytes;
+        doc.layout(400, 300);
+        doc.build_scene(commands, strings, bytes);
+        if (std::none_of(commands.begin(), commands.end(), [&](const auto& c) {
+            return c.node_id == radio.id && c.rgba == 0x167252FFU &&
+                c.width == 12 && c.radius_top_left == 6;
+        })) return 236;
+    }
+    {
+        using namespace webscene_native;
+        native_document doc;
+        auto& label = doc.create_element("div");
+        label.style.overflow_x = overflow_mode::hidden;
+        label.style.mutable_textual().white_space = "nowrap";
+        label.style.mutable_textual().effect_values["text-overflow"] = "ellipsis";
+        doc.append_child(doc.body(), label);
+        auto& text = doc.create_node(dom_node_kind::text, "#text");
+        const auto original = std::string("Research and development notes 2026.pdf");
+        text.text_content = original;
+        text.style.display = display_mode::inline_flow;
+        doc.append_child(label, text);
+        const auto paint = [&](float width) {
+            std::vector<webscene_scene_command> commands;
+            std::vector<webscene_scene_string> strings;
+            std::vector<char> bytes;
+            doc.layout(width, 120);
+            doc.build_scene(commands, strings, bytes);
+            return std::string(bytes.begin(), bytes.end());
+        };
+        if (paint(100).find("\xe2\x80\xa6") == std::string::npos ||
+            text.text_content != original || paint(900).find(original) == std::string::npos)
+            return 237;
+    }
+    {
+        using namespace webscene_native;
+        native_document doc;
+        auto& svg = doc.create_element("svg");
+        svg.style.display = display_mode::block;
+        svg.attributes["width"] = "260";
+        svg.attributes["height"] = "110";
+        doc.append_child(doc.body(), svg);
+        doc.append_child(svg, doc.create_element("path"));
+        auto& caption = doc.create_element("div");
+        doc.append_child(doc.body(), caption);
+        doc.layout(400, 300);
+        if (svg.layout.width != 260 || svg.layout.height != 110 ||
+            caption.layout.y < svg.layout.y + 110) return 238;
+    }
     webscene_native::native_document grid_document;
     auto& grid_root=grid_document.body();
     grid_root.style.display=webscene_native::display_mode::grid;

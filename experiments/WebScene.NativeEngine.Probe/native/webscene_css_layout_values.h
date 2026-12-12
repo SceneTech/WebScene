@@ -634,6 +634,25 @@ bool apply_flex_value(dom_node& node,const std::string& name,const std::string& 
                 std::string shrink_value;
                 std::string basis_value;
                 stream >> grow_value >> shrink_value >> basis_value;
+                // Numeric flex shorthands expand to a zero percent basis.
+                // Otherwise large labels consume their intrinsic width before
+                // free space is distributed and compress adjacent controls.
+                const auto is_factor = [](const std::string& token) {
+                    char* end = nullptr;
+                    const float factor = std::strtof(token.c_str(), &end);
+                    return !token.empty() && end == token.c_str() + token.size()
+                        && factor >= 0.0F && std::isfinite(factor);
+                };
+                if (grow_value == "auto" || grow_value == "initial") {
+                    basis_value = "auto";
+                } else if (is_factor(grow_value) && basis_value.empty()) {
+                    if (shrink_value.empty() || is_factor(shrink_value)) {
+                        basis_value = "0%";
+                    } else {
+                        basis_value = shrink_value;
+                        shrink_value.clear();
+                    }
+                }
                 if (!is_inline(inline_flex_grow) && !grow_value.empty()) {
                     node.style.flex_grow = grow_value == "auto" ? 1.0F
                         : std::max(0.0F, std::strtof(grow_value.c_str(), nullptr));

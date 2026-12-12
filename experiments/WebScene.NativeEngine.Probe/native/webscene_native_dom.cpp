@@ -816,6 +816,9 @@ void serialize_svg_subtree(const dom_node& node, std::string& output, bool root)
         if (source.style.word_spacing_specified) add("word-spacing", std::to_string(source.style.word_spacing));
         add("text-anchor", source.style.textual().svg_text_anchor);
         add("stroke-width", source.style.textual().svg_stroke_width);
+        const auto& effects = source.style.textual().effect_values;
+        const auto dash = effects.find("stroke-dasharray");
+        if (dash != effects.end()) add("stroke-dasharray", dash->second);
     };
     collect_typography(node, false);
     if (root) {

@@ -3908,6 +3908,9 @@ void native_document::layout_children(dom_node& parent)
             const auto intrinsic_width = intrinsic_size(*child, true, content.width);
             auto width = is_specified(child->style.width)
                 ? outer_authored_size(*child, true, content.width)
+                : !flex_container && child->tag == "svg" && intrinsic_width > 0
+                    && child->attributes.contains("width")
+                    ? outer_specified_size(*child, true, parse_length(child->attributes.at("width")), content.width)
                 : !flex_container && (is_table_container(child->style.display)
                     || child->style.display == display_mode::inline_block)
                     ? std::min(
@@ -5419,7 +5422,9 @@ void native_document::layout_child(
     const auto table_track_sized = is_table_row_group(child.style.display)
         || child.style.display == display_mode::table_row
         || child.style.display == display_mode::table_cell;
-    if (automatic_height && !child.style.content_visibility_hidden
+    // SVG graphics use their own coordinate space. A path has no CSS
+    // block height and must not collapse its enclosing SVG viewport.
+    if (automatic_height && child.tag != "svg" && !child.style.content_visibility_hidden
         && !constrained_overflow_height && !constrained_column_flex_item
         && !table_track_sized && !composed_children(child).empty()) {
         auto content_bottom = child.layout.y;

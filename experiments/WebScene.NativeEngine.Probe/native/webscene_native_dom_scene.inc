@@ -2891,6 +2891,33 @@ void native_document::append_scene(
         && input_type != node.attributes.end() && input_type->second == "color";
     const bool checkbox_input = node.tag == "input"
         && input_type != node.attributes.end() && input_type->second == "checkbox";
+    const bool radio_input = node.tag == "input"
+        && input_type != node.attributes.end() && input_type->second == "radio";
+    if (paint_self && radio_input) {
+        const auto& control = node.form_control();
+        const bool checked = control.checkedness_initialized
+            ? control.checkedness : node.attributes.contains("checked");
+        auto accent = 0x0075FFFFU;
+        for (auto* current = &node; current; current = composed_parent(*current)) {
+            const auto& color = current->style.textual().accent_color;
+            if (color.empty()) continue;
+            if (color != "auto") accent = parse_color(color);
+            break;
+        }
+        const auto side = std::min(node.layout.width, node.layout.height);
+        const auto circle = [&](float diameter, uint32_t color) {
+            if (diameter <= 0.0F) return;
+            const auto radius = diameter * 0.5F;
+            commands.push_back(webscene_scene_command{
+                10U, 0U, node.layout.x + (node.layout.width - diameter) * 0.5F,
+                node.layout.y + (node.layout.height - diameter) * 0.5F,
+                diameter, diameter, with_opacity(color), node.id,
+                radius, radius, radius, radius, 0});
+        };
+        circle(side, checked ? accent : 0x767676FFU);
+        circle(side - 2.0F, 0xFFFFFFFFU);
+        if (checked && side > 4.0F) circle(side * 0.6F, accent);
+    }
     if(paint_self && checkbox_input) {
         const auto& control=node.form_control();
         const bool checked=control.checkedness_initialized?control.checkedness:node.attributes.contains("checked");
@@ -2938,7 +2965,7 @@ void native_document::append_scene(
             std::max(0.0F, node.layout.height - inset * 2),
             with_opacity(valid_color ? parse_color(value) : 0x000000FFU), node.id});
     }
-    if (paint_self && !color_input && !checkbox_input && (node.tag == "input" || node.tag == "textarea")) {
+    if (paint_self && !color_input && !checkbox_input && !radio_input && (node.tag == "input" || node.tag == "textarea")) {
         const auto font_size = resolved_font_size(node);
         const auto line_height = resolved_line_height(node, font_size);
         const auto padding_left = resolve_length(
@@ -3016,6 +3043,37 @@ void native_document::append_scene(
     if (paint_self && has_visible_text(node.text_content)) {
         const auto font_size = resolved_font_size(node);
         const auto line_height = resolved_line_height(node, font_size);
+        // A single nowrap run is shortened for paint only. Selection,
+        // measurement and subsequent resizes retain the original text.
+        const auto ellipsize = [&](std::string& text, float x, float& width) {
+            const auto* box = node.tag == "#text" ? composed_parent(node) : &node;
+            if (!box || box->style.overflow_x == overflow_mode::visible) return;
+            const auto& effects = box->style.textual().effect_values;
+            const auto overflow = effects.find("text-overflow");
+            if (overflow == effects.end() || overflow->second != "ellipsis") return;
+            const auto available = std::max(0.0F, box->layout.x + box->layout.width - x
+                - resolve_length(*box, box->style.padding_right, box->layout.width, 0));
+            if (measure_text_width(text, node) <= available) return;
+            constexpr auto marker = "\xe2\x80\xa6";
+            // Search UTF-8 boundaries instead of reshaping the whole run for
+            // each removed character. Retain the first character if even a
+            // single character and the marker cannot fit together.
+            std::vector<size_t> starts;
+            for (size_t n = 0; n < text.size(); ++n) {
+                if ((static_cast<unsigned char>(text[n]) & 0xc0U) != 0x80U) starts.push_back(n);
+            }
+            size_t lo = 0, hi = starts.size();
+            while (lo + 1 < hi) {
+                const auto mid = lo + (hi - lo) / 2;
+                if (measure_text_width(text.substr(0, starts[mid]) + marker, node) <= available)
+                    lo = mid;
+                else hi = mid;
+            }
+            if (lo == 0) return;
+            text.resize(starts[lo]);
+            text += marker;
+            width = available;
+        };
         if (!node.text_layout_fragments.empty()) {
             struct highlight_text_segment final {
                 size_t start_byte{};
@@ -3247,18 +3305,22 @@ void native_document::append_scene(
             };
             paint_highlight_fragments(false);
             for (const auto& fragment : node.text_layout_fragments) {
+                auto painted = resolved_text_transform(node, fragment.text);
+                auto painted_width = fragment.width;
+                if (node.text_layout_fragments.size() == 1 && !resolved_white_space_wraps(node))
+                    ellipsize(painted, fragment.x, painted_width);
                 std::ostringstream resource;
                 resource << font_size << '\t' << fragment.height << '\t'
                     << resolved_font_weight(node) << '\t' << resolved_text_align(node) << '\t'
                     << resolved_font_family(node) << '\t'
                     << resolved_font_smoothing(node) << '\t'
-                    << resolved_text_transform(node, fragment.text);
+                    << painted;
                 commands.push_back(webscene_scene_command{
                     3U,
                     append_scene_string(resource.str(), strings, string_bytes),
                     fragment.x,
                     fragment.y,
-                    fragment.width,
+                    painted_width,
                     fragment.height,
                     with_opacity(resolved_foreground(node)),
                     node.id,
@@ -3294,14 +3356,11 @@ void native_document::append_scene(
         if (height <= 0) height = line_height;
         const auto wraps = resolved_white_space_wraps(node);
         const auto transformed_text = resolved_text_transform(node, node.text_content);
-        const auto lines = wrap_text_lines(
-            transformed_text,
-            width,
-            node,
-            wraps);
-        const auto command_width = wraps
+        auto lines = wrap_text_lines(transformed_text, width, node, wraps);
+        auto command_width = wraps
             ? width
             : std::max(width, measure_text_width(transformed_text, node));
+        if (!wraps && lines.size() == 1) ellipsize(lines.front(), x, command_width);
         for (size_t line_index = 0; line_index < lines.size(); ++line_index) {
             std::ostringstream resource;
             resource << font_size << '\t' << line_height << '\t'

@@ -1074,6 +1074,20 @@ int main(int argc,char** argv) {
        std::abs(child_b.layout.width-150)>.1f) return 121;
     std::unordered_map<std::string,std::string> variable_root;
     {
+        auto& paragraph=styled_document.create_element("p");
+        webscene_native::css::reset_cascaded_style(paragraph,variable_root);
+        if(paragraph.style.margin_top.unit!=webscene_native::length_unit::em ||
+            paragraph.style.margin_bottom.value!=1) return 223;
+        auto& checkbox=styled_document.create_element("input");
+        checkbox.attributes["type"]="checkbox";
+        webscene_native::css::reset_cascaded_style(checkbox,variable_root);
+        if(checkbox.style.margin_left.value!=4 || checkbox.style.margin_bottom.value!=3) return 224;
+        checkbox.attributes["type"]="text";
+        webscene_native::css::reset_cascaded_style(checkbox,variable_root);
+        if(checkbox.style.margin_left.value!=0 || checkbox.style.margin_top.value!=0) return 225;
+        auto& select=styled_document.create_element("select");
+        webscene_native::css::reset_cascaded_style(select,variable_root);
+        if(select.style.line_height!=-2 || select.style.border_top_width.value!=1) return 226;
         auto& dialog=styled_document.create_element("dialog");
         auto& heading=styled_document.create_element("h2");
         styled_document.append_child(dialog,heading);

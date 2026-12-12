@@ -94,6 +94,18 @@ inline void reset_cascaded_style(dom_node& node,
             node.style.margin_top_auto = false;
             node.style.margin_right_auto = false;
             node.style.margin_bottom_auto = false;
+            // UA margins have lower priority than either stylesheet or inline
+            // declarations. Keep the paragraph unit relative to its final font.
+            if (node.tag == "p") {
+                node.style.margin_top = node.style.margin_bottom = {1, length_unit::em};
+            } else if (node.tag == "input") {
+                const auto type = node.attributes.find("type");
+                if (type != node.attributes.end() && (type->second == "checkbox" || type->second == "radio")) {
+                    node.style.margin_left = {type->second == "radio" ? 5.0F : 4.0F, length_unit::pixels};
+                    node.style.margin_top = node.style.margin_right = {3, length_unit::pixels};
+                    node.style.margin_bottom = {type->second == "radio" ? 0.0F : 3.0F, length_unit::pixels};
+                }
+            }
             // Rebuild from authored inline values, not a previous computed
             // value that may have been replaced by an important stylesheet.
             for (const auto important : {false, true}) {
@@ -119,6 +131,14 @@ inline void reset_cascaded_style(dom_node& node,
             node.style.border_top_current_color = true;
             node.style.border_right_current_color = true;
             node.style.border_bottom_current_color = true;
+            if (node.tag == "select") {
+                node.style.border_left_width = node.style.border_right_width =
+                    node.style.border_top_width = node.style.border_bottom_width = {1, length_unit::pixels};
+                node.style.border_left_current_color = node.style.border_right_current_color =
+                    node.style.border_top_current_color = node.style.border_bottom_current_color = false;
+                node.style.border_left_rgba = node.style.border_right_rgba =
+                    node.style.border_top_rgba = node.style.border_bottom_rgba = 0x767676FFU;
+            }
         }
         node.style.outline_width = {};
         node.style.outline_rgba = 0;
@@ -297,7 +317,10 @@ inline void reset_cascaded_style(dom_node& node,
         }
         node.style.isolation_stacking_context = false;
         node.style.will_change_stacking_context = false;
-        if ((node.style.inline_property_mask & inline_line_height) == 0U) node.style.line_height = -1;
+        if ((node.style.inline_property_mask & inline_line_height) == 0U) {
+            // SELECT uses the UA normal line box unless explicitly overridden.
+            node.style.line_height = node.tag == "select" ? -2.0F : -1.0F;
+        }
         if ((node.style.inline_property_mask & inline_letter_spacing) == 0U) {
             node.style.letter_spacing = 0;
             node.style.letter_spacing_specified = false;

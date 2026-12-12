@@ -3840,7 +3840,8 @@ void native_document::layout_children(dom_node& parent)
             const auto intrinsic_width = intrinsic_size(*child, true, content.width);
             auto width = is_specified(child->style.width)
                 ? outer_authored_size(*child, true, content.width)
-                : !flex_container && is_table_container(child->style.display)
+                : !flex_container && (is_table_container(child->style.display)
+                    || child->style.display == display_mode::inline_block)
                     ? std::min(
                         std::max(0.0F, content.width - margin_left - margin_right),
                         intrinsic_width)

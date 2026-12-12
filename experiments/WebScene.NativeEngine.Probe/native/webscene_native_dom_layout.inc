@@ -5379,7 +5379,15 @@ void native_document::layout_child(
         const auto auto_rows = is_grid_container(child.style.display)
             && child.style.grid().template_rows.empty()
             && child.style.grid().template_area_row_count == 0;
-        const auto recompute_auto_block = (child.style.display == display_mode::block || auto_rows)
+        // A stretched row item can have an auto-height parent. The item
+        // still fills the measured line even when percentages stay indefinite.
+        const auto row_stretch = parent != nullptr && is_flex_container(parent->style.display)
+            && parent->style.direction == flex_direction::row
+            && !child.style.margin_top_auto && !child.style.margin_bottom_auto
+            && (child.style.align_self_specified ? child.style.align_self
+                : parent->style.align_items) == align_mode::stretch;
+        const auto recompute_auto_block = !row_stretch
+            && (child.style.display == display_mode::block || auto_rows)
             && !has_visible_text(child.text_content)
             && !pseudo_generates_box(child.style.before_pseudo())
             && !pseudo_generates_box(child.style.after_pseudo());

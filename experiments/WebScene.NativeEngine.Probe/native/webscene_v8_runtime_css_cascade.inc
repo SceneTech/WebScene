@@ -1986,7 +1986,11 @@
     static bool property_change_propagates_to_descendants(
         std::string_view property)
     {
-        return css::generated_property_inherits_by_default(property);
+        // Changing which container is eligible can switch the nearest
+        // ancestor used by an otherwise unchanged descendant selector.
+        return property == "container" || property == "container-type"
+            || property == "container-name"
+            || css::generated_property_inherits_by_default(property);
     }
 
     static bool rule_change_propagates_to_descendants(const css_rule& rule)
@@ -2110,6 +2114,10 @@
         std::vector<request> requests;
         const auto add_request = [&](dom_node* root, bool subtree) {
             if (root == nullptr) return;
+            // Width and height do not inherit, but selectors such as
+            // .compact .panel can resize a container. Its descendants must
+            // re-evaluate their conditions after the panel has recascaded.
+            subtree = subtree || css::is_query_container(*root);
             for (auto& existing : requests) {
                 if (existing.root != root) continue;
                 existing.subtree = existing.subtree || subtree;

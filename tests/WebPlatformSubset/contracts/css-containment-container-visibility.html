@@ -6,6 +6,7 @@
 <script src="/resources/testharness.js"></script>
 <script src="/resources/testharnessreport.js"></script>
 <style id="rules">
+  .narrow #outer { width: 265px; }
   #outer { width: 320px; container: workspace / inline-size; }
   #inner { width: 180px; container: sidebar / inline-size; }
   #target { width: 10cqi; height: 10px; padding-left: 1px; }
@@ -27,6 +28,17 @@
   const selfNode = document.getElementById('self');
   const skipped = document.getElementById('skipped');
   const skippedChild = document.getElementById('skippedChild');
+
+  test(() => {
+    try {
+      document.body.classList.add('narrow');
+      assert_equals(getComputedStyle(target).paddingLeft, '1px');
+      document.body.classList.remove('narrow');
+      assert_equals(getComputedStyle(target).paddingLeft, '17px');
+    } finally {
+      document.body.classList.remove('narrow');
+    }
+  }, 'Ancestor selector changes immediately re-evaluate descendant container rules');
 
   test(() => {
     const style = getComputedStyle(outer);

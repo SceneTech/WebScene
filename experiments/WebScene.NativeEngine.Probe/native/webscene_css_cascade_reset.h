@@ -2,6 +2,7 @@
 #include "webscene_css_anchor_values.h"
 #include "webscene_css_property_mask.h"
 #include "webscene_css_variables.h"
+#include "webscene_css_text_values.h"
 #include "webscene_css_visibility_values.h"
 #include "webscene_native_style_defaults.h"
 #include "webscene_shadow_value.h"
@@ -190,7 +191,9 @@ inline void reset_cascaded_style(dom_node& node,
             shadow_value_builder::clear(node.style);
         }
         if ((node.style.inline_property_mask & inline_background) == 0U) {
-            node.style.background_rgba = 0;
+            // UA dialog surfaces must occlude the backdrop, even when the
+            // author supplies only a border, corner radius or shadow.
+            node.style.background_rgba = node.tag == "dialog" ? 0xFFFFFFFFU : 0U;
             node.style.background_current_color = false;
         }
         if ((node.style.inline_property_mask & inline_background_image) == 0U) {
@@ -207,7 +210,15 @@ inline void reset_cascaded_style(dom_node& node,
         }
         if ((node.style.inline_property_mask & inline_opacity) == 0U) node.style.opacity = 1;
         if ((node.style.inline_property_mask & inline_color) == 0U) node.style.foreground_rgba = 0;
-        if ((node.style.inline_property_mask & inline_font_size) == 0U) node.style.font_size = -1;
+        if ((node.style.inline_property_mask & inline_font_size) == 0U) {
+            node.style.font_size = -1;
+            if (node.tag.size() == 2 && node.tag[0] == 'h' && node.tag[1] >= '1' && node.tag[1] <= '6') {
+                constexpr float scale[] = {2.0F, 1.5F, 1.17F, 1.0F, 0.83F, 0.67F};
+                node.style.font_size = inherited_font_size(node) * scale[node.tag[1] - '1'];
+            } else if (node.tag == "small") {
+                node.style.font_size = inherited_font_size(node) * (5.0F / 6.0F);
+            }
+        }
         bool restore_inline_anchor_functions = false;
         if (auto* textual = node.style.mutable_textual_if_present();
             textual != nullptr) {

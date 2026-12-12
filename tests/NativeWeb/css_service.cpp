@@ -882,7 +882,8 @@ int main(int argc,char** argv) {
             !parse_simple_grid_tracks("repeat(0,1fr)").empty() ||
             !parse_simple_grid_tracks("repeat(1000000000,1fr)").empty()) return 211;
         webscene_native::native_document doc;
-        auto& root = doc.body();
+        auto& root = doc.create_element("div");
+        doc.append_child(doc.body(), root);
         root.style.display = webscene_native::display_mode::grid;
         root.style.column_gap = {12, webscene_native::length_unit::pixels};
         std::array<webscene_native::dom_node*, 6> tiles{};
@@ -897,6 +898,7 @@ int main(int argc,char** argv) {
             if (!webscene_native::css::apply_grid_value(root, "grid-template-columns",
                     rule, result, [](uint64_t) { return false; })) return 212;
             doc.layout(552, 360);
+            if (std::abs(root.layout.height - 144) > .1f) return 217;
             if (std::abs(tiles[0]->layout.width - 176) > .1f ||
                 std::abs(tiles[2]->layout.x - 376) > .1f ||
                 std::abs(tiles[3]->layout.x) > .1f) return 213;
@@ -1053,6 +1055,17 @@ int main(int argc,char** argv) {
        std::abs(child_b.layout.width-150)>.1f) return 121;
     std::unordered_map<std::string,std::string> variable_root;
     {
+        auto& dialog=styled_document.create_element("dialog");
+        auto& heading=styled_document.create_element("h2");
+        styled_document.append_child(dialog,heading);
+        webscene_native::css::reset_cascaded_style(dialog,variable_root);
+        dialog.style.font_size=16;
+        webscene_native::css::reset_cascaded_style(heading,variable_root);
+        if(dialog.style.background_rgba!=0xFFFFFFFFU || heading.style.font_size!=24) return 221;
+        dialog.style.inline_property_mask=property_mask("background");
+        dialog.style.background_rgba=0;
+        webscene_native::css::reset_cascaded_style(dialog,variable_root);
+        if(dialog.style.background_rgba!=0) return 222;
         auto& title=styled_document.create_element("h1");
         auto& emphasis=styled_document.create_element("strong");
         auto& toggle=styled_document.create_element("button");

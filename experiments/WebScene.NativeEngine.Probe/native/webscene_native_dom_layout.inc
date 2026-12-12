@@ -5372,7 +5372,13 @@ void native_document::layout_child(
         // replaced content whose used height shrinks after resolving its width.
         // Keeping the provisional intrinsic height leaves a native-size blank
         // area below responsive video and pushes following controls offscreen.
-        const auto recompute_auto_block = child.style.display == display_mode::block
+        // The provisional intrinsic height stacks grid children vertically.
+        // Once auto rows have been placed, use their actual bottom edge. Keep
+        // explicitly sized tracks, which can include empty rows, intact.
+        const auto auto_rows = is_grid_container(child.style.display)
+            && child.style.grid().template_rows.empty()
+            && child.style.grid().template_area_row_count == 0;
+        const auto recompute_auto_block = (child.style.display == display_mode::block || auto_rows)
             && !has_visible_text(child.text_content)
             && !pseudo_generates_box(child.style.before_pseudo())
             && !pseudo_generates_box(child.style.after_pseudo());

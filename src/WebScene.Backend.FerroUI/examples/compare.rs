@@ -54,8 +54,34 @@ fn capture(engine: &mut Engine, folder: &std::path::Path, state: &str, size: (i3
 // Candidate-only regression check. Load once and resize without any media
 // query transition, so a fresh parse cannot conceal stale computed styles.
 fn check_viewport_fonts() {
-    let html = br#"<style>h1{font-size:clamp(28px,3vw,40px);line-height:1}</style>
-        <h1>Heading</h1><script>window.__webSceneComponentReady=true;</script>"#;
+    let html = br#"<style>
+        :root{--fluid:clamp(28px,3vw,40px)}
+        h1,h2,h3,h4{line-height:1;margin:0}
+        h1{font-size:clamp(28px,3vw,40px)}
+        h2{font-size:var(--fluid)}
+        </style>
+        <h1>Literal</h1><h2>Variable</h2>
+        <h3 style="font-size:clamp(28px,3vw,40px)">Inline</h3>
+        <h4 style="font-size:var(--fluid)">Inline variable</h4>
+        <script>window.__webSceneComponentReady=true;</script>"#;
+    check_font_document(html);
+    // Without a stylesheet there is no media or rule index to trigger a
+    // recascade. Exercise both CSSOM mutation entry points on this path.
+    check_font_document(
+        br#"
+        <h1 style="line-height:1;font-size:clamp(28px,3vw,40px)">Inline</h1>
+        <h2 style="line-height:1">Named property</h2>
+        <h3 style="line-height:1">Property setter</h3>
+        <h4 style="line-height:1;font-size:clamp(28px,3vw,40px)!important">Important</h4>
+        <script>
+        document.querySelector('h2').style.fontSize='clamp(28px,3vw,40px)';
+        document.querySelector('h3').style.setProperty('font-size','clamp(28px,3vw,40px)');
+        window.__webSceneComponentReady=true;
+        </script>"#,
+    );
+}
+
+fn check_font_document(html: &[u8]) {
     let mut opts = RuntimeOptions::new(env::var_os("WEBSCENE_NATIVE_ENGINE_LIBRARY").unwrap());
     opts.capture_console = true;
     opts.resource_loader = Arc::new(Document(html.to_vec()));
@@ -79,7 +105,7 @@ fn check_viewport_fonts() {
             }) {
                 revision = scene.revision();
                 engine.execute_script(
-                    "console.log('HEADING_'+document.querySelector('h1').getBoundingClientRect().height)"
+                    "console.log('HEADING_'+['h1','h2','h3','h4'].map(t=>document.querySelector(t).getBoundingClientRect().height).join(','))"
                 ).unwrap();
                 measured = true;
             }
@@ -89,12 +115,13 @@ fn check_viewport_fonts() {
                     .as_str()
                     .and_then(|v| v.strip_prefix("HEADING_"))
                 {
-                    let actual: f64 = height.parse().unwrap();
-                    println!("{width}px heading {actual}");
-                    assert!(
-                        (actual - expected).abs() < 0.1,
-                        "expected {expected}px at {width}px"
-                    );
+                    let heights: Vec<_> = height
+                        .split(',')
+                        .map(|v| v.parse::<f64>().unwrap())
+                        .collect();
+                    println!("{width}px headings {heights:?}, expected {expected}");
+                    assert_eq!(heights.len(), 4);
+                    assert!(heights.iter().all(|v| (v - expected).abs() < 0.1));
                     break 'poll;
                 }
             }

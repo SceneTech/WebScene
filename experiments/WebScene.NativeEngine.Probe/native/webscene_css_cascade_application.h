@@ -5,6 +5,16 @@
 #include <span>
 
 namespace webscene_native::css {
+// Custom properties can resolve differently on each matched element. Keep
+// var() consumers eligible even when the units occur only in an alias.
+inline bool viewport_font_candidate(std::string_view name, std::string_view value)
+{
+    return (name == "font-size" || name == "font")
+        && (value.find("vw") != std::string_view::npos
+            || value.find("vh") != std::string_view::npos
+            || value.find("var(") != std::string_view::npos);
+}
+
 // Input rules are already matched and sorted in ascending cascade precedence.
 // Preserve runtime ordering: custom properties, ordinary values, dependent inline
 // values, then inline transitions. The callback applies one declaration and origin.
@@ -76,6 +86,7 @@ void apply_matched_declarations(dom_node& node,const cascaded_rule_order& order,
                 || (!ordered_inline_replay
                     && !cold_inline
                     && value.find("var(") == std::string::npos
+                    && !viewport_font_candidate(name, value)
                     && !inherited_dimension)
                 || (cold_inline && author_important_wins(name))) return;
             const auto retained_inline_mask = node.style.inline_property_mask;

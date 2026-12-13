@@ -231,6 +231,10 @@
         return effective_document_base(root);
     }
 
+    // Inline declarations have no rule index. Keep a conservative fast-path
+    // guard for pages that have never authored a viewport-dependent font.
+    bool may_have_inline_viewport_fonts{false};
+
     void apply_css_declaration(
         dom_node& node,
         const css_declaration& declaration,
@@ -243,6 +247,8 @@
         }
 #endif
         const auto& name = declaration.name;
+        if (inline_origin && css::viewport_font_candidate(name, declaration.value))
+            may_have_inline_viewport_fonts = true;
         if (name == "-moz-transform" || name == "-webkit-transform"
             || name == "grid-gap" || name == "grid-row-gap" || name == "grid-column-gap") {
             feature_decision alias_decision(
@@ -1258,7 +1264,8 @@
     // conservative complete-subtree path.
     void recascade_media_query_changes(
         dom_node& root,
-        std::span<const size_t> changed_rules)
+        std::span<const size_t> changed_rules,
+        bool refresh_inline_fonts = false)
     {
         const auto trace_transition =
             std::getenv("WEBSCENE_TRACE_RECASCADE_ROOTS") != nullptr;
@@ -1267,7 +1274,7 @@
             : std::chrono::steady_clock::time_point{};
         webscene_frame_trace::scope invalidation_trace(
             frame_trace, "media-invalidation-start", "media-invalidation-end", 0);
-        if (changed_rules.empty()) return;
+        if (changed_rules.empty() && !refresh_inline_fonts) return;
         // Media truth changes, but this synchronous matching/cascade pass does
         // not mutate the DOM or dispatch authored callbacks. Reuse sibling
         // positions and selector prefixes across its subjects, then discard
@@ -1592,6 +1599,13 @@
                 }
                 has_request = !matching.ordinary.empty()
                     || !matching.pseudo.empty();
+                if (refresh_inline_fonts && node.has_authored_style()) {
+                    for (const auto& [name, value] : node.authored_style().declarations) {
+                        if (!css::viewport_font_candidate(name, value)) continue;
+                        classify_declaration(effect, {name, value, false});
+                        has_request = true;
+                    }
+                }
                 full_cascade = has_request;
                 if (has_request) ++changed_rule_subjects;
                 for (const auto& variable : effect.changed_variables) {

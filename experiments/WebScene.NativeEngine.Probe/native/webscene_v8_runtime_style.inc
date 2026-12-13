@@ -845,6 +845,8 @@
         }
         authored.declarations[canonical_name] = specified_value;
         authored.record_declaration_order(canonical_name);
+        if (css::viewport_font_candidate(canonical_name, specified_value))
+            self->may_have_inline_viewport_fonts = true;
         if (important) authored.important_declarations.insert(canonical_name);
         else authored.important_declarations.erase(canonical_name);
         if (canonical_name == "all") {
@@ -2662,6 +2664,8 @@
         }
         authored.declarations[canonical_name] = specified_value;
         authored.record_declaration_order(canonical_name);
+        if (css::viewport_font_candidate(canonical_name, specified_value))
+            self->may_have_inline_viewport_fonts = true;
         authored.important_declarations.erase(canonical_name);
         if (canonical_name == "all") {
             self->apply_css_declaration(

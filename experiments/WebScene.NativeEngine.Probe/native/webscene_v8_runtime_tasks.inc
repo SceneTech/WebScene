@@ -1314,25 +1314,12 @@
             activate_css_cascade(css_context);
             v8::Context::Scope css_context_scope(css_context);
             std::vector<size_t> changed_rules;
-            const auto media_changed = refresh_css_media_matches(&changed_rules);
-            bool viewport_fonts = false;
-            for (size_t index = 0; index < css_rules.size(); ++index) {
-                const auto& rule = css_rules[index];
-                if (!rule.media_matches) continue;
-                for (const auto& declaration : rule.declarations()) {
-                    if (declaration.name != "font-size" && declaration.name != "font") continue;
-                    if (declaration.value.find("vw") == std::string::npos
-                        && declaration.value.find("vh") == std::string::npos) continue;
-                    viewport_fonts = true;
-                    if (std::find(changed_rules.begin(), changed_rules.end(), index) == changed_rules.end())
-                        changed_rules.push_back(index);
-                    break;
-                }
-            }
-            if (changed_rules.empty()) return;
+            bool viewport_fonts = may_have_inline_viewport_fonts;
+            const auto media_changed = refresh_css_media_matches(&changed_rules, &viewport_fonts);
+            if (changed_rules.empty() && !viewport_fonts) return;
             if (media_changed) rebuild_css_rule_indexes_and_root_variables();
             if (viewport_fonts) ensure_layout();
-            recascade_media_query_changes(active_root(), changed_rules);
+            recascade_media_query_changes(active_root(), changed_rules, may_have_inline_viewport_fonts);
             if (viewport_fonts) document.mark_dirty();
         };
         refresh_context_styles(context.Get(isolate));

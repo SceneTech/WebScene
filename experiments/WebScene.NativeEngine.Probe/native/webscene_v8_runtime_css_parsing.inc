@@ -1054,16 +1054,28 @@
     void sort_css_candidates(std::vector<size_t>& candidates) const
     { css::sort_candidates(css_rules,candidates); }
 
-    bool refresh_css_media_matches(std::vector<size_t>* changed_rules = nullptr)
+    bool refresh_css_media_matches(
+        std::vector<size_t>* changed_rules = nullptr,
+        bool* viewport_fonts = nullptr)
     {
         auto changed = false;
         for (size_t index = 0; index < css_rules.size(); ++index) {
             auto& rule = css_rules[index];
             const auto matches = css_rule_media_matches(rule);
-            if (matches != rule.media_matches) {
-                changed = true;
-                if (changed_rules != nullptr) changed_rules->push_back(index);
+            const bool media_changed = matches != rule.media_matches;
+            changed = changed || media_changed;
+            // Keep resize invalidation linear in the stylesheet size. A rule
+            // that changed media truth and uses viewport fonts is added once.
+            bool font_changed = false;
+            if (viewport_fonts && matches) {
+                for (const auto& declaration : rule.declarations()) {
+                    if (!css::viewport_font_candidate(declaration.name, declaration.value)) continue;
+                    font_changed = true;
+                    *viewport_fonts = true;
+                    break;
+                }
             }
+            if (changed_rules && (media_changed || font_changed)) changed_rules->push_back(index);
             rule.media_matches = matches;
         }
         return changed;

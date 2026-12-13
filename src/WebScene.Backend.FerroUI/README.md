@@ -326,6 +326,20 @@ python3 tool/check_stream.py --stream target/frame-install/stream
 python3 tool/check_lifetime.py --stream target/frame-install/stream
 ```
 
+The native package must declare the expected package ID, version and Git commit
+in its NuGet specification. Build the helper from that same trusted checkout.
+The packer checks native package metadata, not the helper's source provenance.
+The bundle retains the native licenses and notices, including a combined
+`native-graphics-NOTICES.txt` checked against the graphics license map when
+present. Windows x64 and macOS arm64 bundles preserve the verified adjacent
+graphics libraries when supplied. Linux x64 currently uses CPU-only packages.
+The Windows loader searches the native library directory for its dependencies
+without changing the process-wide DLL search path.
+
+For candidates containing the responsive typography changes, also run
+`cargo run --locked --example compare -- --check-viewport-fonts` against
+the extracted runtime.
+
 Obtain the archive digest from a trusted build, independently of any downloaded
 payload. The receipt also gives the SHA-256 of `frame-runtime.json` for pinning
 in a host build. Hashes check integrity. They cannot authenticate the publisher.

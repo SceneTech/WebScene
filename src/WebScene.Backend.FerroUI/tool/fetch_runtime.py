@@ -16,6 +16,38 @@ LIBRARIES = {
     "win": "webscene_native_engine.dll",
 }
 RIDS = {f"{system}-{arch}" for system in LIBRARIES for arch in ("arm64", "x64")}
+GRAPHICS = {
+    "osx-arm64": {"libwebgpu_dawn.dylib"},
+    "win-x64": {"webgpu_dawn.dll", "libEGL.dll", "libGLESv2.dll", "d3dcompiler_47.dll"},
+}
+
+
+def graphics_assets(archive, prefix, rid):
+    """Keep the adjacent libraries staged by eng/graphics/stage-runtime.py."""
+    manifest = "webscene-graphics-runtime.json"
+    names = archive.namelist()
+    adjacent = {name[len(prefix):] for name in names if name.startswith(prefix)}
+    included = adjacent & set().union(*GRAPHICS.values())
+    if not included and manifest not in adjacent:
+        return {}  # CPU-only packages, including the original baseline.
+    expected = GRAPHICS.get(rid)
+    if not expected or included != expected or names.count(prefix + manifest) != 1:
+        raise ValueError(f"Invalid graphics assets for {rid}")
+    raw = archive.read(prefix + manifest)
+    data = json.loads(raw)
+    libraries = data.get("libraries")
+    if (data.get("schemaVersion") != 1 or data.get("rid") != rid
+            or not isinstance(libraries, dict) or set(libraries) != expected):
+        raise ValueError(f"Invalid graphics manifest for {rid}")
+    files = {manifest: raw}
+    for name in sorted(expected):
+        if names.count(prefix + name) != 1:
+            raise ValueError(f"Duplicate graphics library: {name}")
+        payload = archive.read(prefix + name)
+        if not payload or hashlib.sha256(payload).hexdigest() != libraries[name]:
+            raise ValueError(f"Graphics checksum mismatch: {name}")
+        files[name] = payload
+    return files
 
 
 def install(archive, rid, version, output, local=False):
@@ -23,6 +55,8 @@ def install(archive, rid, version, output, local=False):
         raise ValueError(f"Unsupported runtime identifier: {rid}")
     prefix = f"runtimes/{rid}/native/"
     manifest_name = "webscene-native-runtime.json"
+    if archive.namelist().count(prefix + manifest_name) != 1:
+        raise ValueError("Missing or duplicate native manifest")
     manifest = json.loads(archive.read(prefix + manifest_name))
     expected = {
         "schemaVersion": 2,
@@ -40,7 +74,7 @@ def install(archive, rid, version, output, local=False):
         ("snapshotFileName", "snapshotSha256", "webscene_bootstrap_snapshot.bin"),
         ("snapshotMetadataFileName", "snapshotMetadataSha256", "webscene_bootstrap_snapshot.meta"),
     ]
-    files = {}
+    files = graphics_assets(archive, prefix, rid)
     for file_key, hash_key, name in assets:
         if manifest.get(file_key) != name or archive.namelist().count(prefix + name) != 1:
             raise ValueError(f"Invalid runtime asset: {name}")
@@ -52,7 +86,9 @@ def install(archive, rid, version, output, local=False):
     # their libraries, ICU data and startup snapshots in one directory.
     metadata = json.dumps(manifest, sort_keys=True).encode()
     if local:
-        destination = output / "build" / hashlib.sha256(metadata).hexdigest() / rid
+        # A rebuilt sidecar need not change the main library's digest.
+        identity = metadata + files.get("webscene-graphics-runtime.json", b"")
+        destination = output / "build" / hashlib.sha256(identity).hexdigest() / rid
     else:
         destination = output / VERSION / rid
     destination.mkdir(parents=True, exist_ok=True)

@@ -1,19 +1,43 @@
 """Platform-independent tests for verified frame transport packages."""
+import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from zipfile import ZipFile
 
-from frame_bundle import pack, unpack
-from test_fetch_runtime import package, VERSION
+from frame_bundle import native_metadata, pack, unpack
+from test_fetch_runtime import graphics, package, VERSION
 
 REVISION = "a" * 40
+
+
+def metadata(rid):
+    name = "WebScene.NativeEngine.Runtime." + rid
+    spec = (f'<package xmlns="urn:nuspec"><metadata><id>{name}</id><version>{VERSION}</version>'
+            f'<repository type="git" commit="{REVISION}"/></metadata></package>')
+    files = {name + ".nuspec": spec, "LICENSE": b"Native license",
+             "licenses/HTML-PARSER-THIRD-PARTY-NOTICES.md": b"Parser notices"}
+    for lib in ("ICU", "V8", "IXWebSocket"):
+        files[f"licenses/{lib}-LICENSE.txt"] = lib.encode()
+    if rid in ("osx-arm64", "win-x64"):
+        path = f"runtimes/{rid}/native/webscene-graphics-runtime.json"
+        manifest = json.loads(graphics(rid)[path])
+        manifest["licenses"] = {}
+        for component in (["dawn", "angle"] if rid == "win-x64" else ["dawn"]):
+            data = (component + " notice").encode()
+            name = component + "/" + hashlib.sha256(data).hexdigest() + ".txt"
+            files["licenses/graphics/" + name] = data
+            manifest["licenses"][component + "/LICENSE"] = "licenses/" + name
+        files[path] = json.dumps(manifest).encode()
+    return files
 
 
 class FrameBundleTest(unittest.TestCase):
     def test_roundtrip_reproducibility_and_integrity(self):
         for rid in ["linux-x64", "win-x64", "osx-arm64"]:
-            with self.subTest(rid=rid), tempfile.TemporaryDirectory() as folder, package(rid) as runtime:
+            extra = {**graphics(rid), **metadata(rid)}
+            with self.subTest(rid=rid), tempfile.TemporaryDirectory() as folder, package(rid, extra=extra) as runtime:
                 root = Path(folder)
                 stream = root / "stream"
                 stream.write_bytes(b"frame helper")
@@ -29,12 +53,57 @@ class FrameBundleTest(unittest.TestCase):
                 unpack(archive, first["archiveSha256"], root / "installed")
                 helper = "stream.exe" if rid == "win-x64" else "stream"
                 self.assertEqual((root / "installed" / helper).read_bytes(), stream.read_bytes())
+                installed = root / "installed"
+                self.assertEqual((installed / "native-LICENSE").read_bytes(), b"Native license")
+                self.assertEqual((installed / "native-V8-LICENSE.txt").read_bytes(), b"V8")
+                for name in graphics(rid):
+                    self.assertEqual((installed / Path(name).name).read_bytes(), extra[name])
+                if graphics(rid):
+                    self.assertIn(b"dawn notice", (installed / "native-graphics-NOTICES.txt").read_bytes())
                 with ZipFile(archive) as files:
                     self.assertIn("webscene_bootstrap_snapshot.meta", files.namelist())
                 with self.assertRaises(FileExistsError):
                     unpack(archive, first["archiveSha256"], root / "installed")
                 with self.assertRaises(ValueError):
                     pack(stream, engine, rid, "1.0.99", REVISION, root / "other")
+                with self.assertRaises(ValueError):
+                    pack(stream, engine, rid, VERSION, "b" * 40, root / "other")
+
+    def test_graphics_notices_are_complete_and_unmodified(self):
+        rid = "win-x64"
+        for problem in ("missing", "corrupted", "missing-map"):
+            extra = {**graphics(rid), **metadata(rid)}
+            notice = next(name for name in extra if name.startswith("licenses/graphics/angle/"))
+            if problem == "missing":
+                del extra[notice]
+            elif problem == "corrupted":
+                extra[notice] = b"altered"
+            else:
+                extra.update(graphics(rid))
+            with self.subTest(problem=problem), package(rid, extra=extra) as runtime, self.assertRaises(ValueError):
+                native_metadata(runtime, rid, VERSION, REVISION)
+
+    def test_require_package_identity_and_notices(self):
+        rid = "linux-x64"
+        for problem in ("identity", "license", "path", "duplicate"):
+            extra = metadata(rid)
+            if problem == "identity":
+                extra.pop("WebScene.NativeEngine.Runtime.linux-x64.nuspec")
+            elif problem == "license":
+                extra.pop("licenses/ICU-LICENSE.txt")
+            elif problem == "duplicate":
+                extra["licenses/v8-license.txt"] = b"ambiguous"
+            else:
+                extra["licenses/../unsafe.txt"] = b"unsafe"
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as folder, package(rid, extra=extra) as runtime:
+                root = Path(folder)
+                stream = root / "stream"
+                stream.write_bytes(b"frame helper")
+                engine = root / "native.nupkg"
+                engine.write_bytes(runtime.fp.getvalue())
+                with self.assertRaises(ValueError):
+                    pack(stream, engine, rid, VERSION, REVISION, root / "out")
+                self.assertFalse((root / "out").exists())
 
     def test_development_is_explicit(self):
         with tempfile.TemporaryDirectory() as folder:

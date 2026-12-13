@@ -65,7 +65,10 @@ def exercise(child, output):
             send(pointer=[event, flags, x + width / 2, y + height / 2, 0, 0])
         send(pointer=[1, 0, 0, 0, 0, 0])
 
+    last_paint = None
+
     def sample(name, checked, count, opened):
+        nonlocal last_paint
         pixels = None
         # The stream publishes pointer-down and pointer-up paints independently.
         # Wait for the expected state and the same complete image on two probes.
@@ -90,9 +93,13 @@ def exercise(child, output):
                 if length != WIDTH * HEIGHT * 4:
                     raise RuntimeError(f"{name}: unexpected frame dimensions")
                 pixels = data
-            if pixels and previous == pixels:
+            # The JS worker can report the new state while a second copy of
+            # the previous paint is still in the pipe. All steps here change
+            # the UI. Do not accept the previous step's image as evidence.
+            if pixels and previous == pixels and pixels != last_paint:
                 current = (state["checked"], state["count"], state["open"])
                 if current == (checked, count, opened):
+                    last_paint = pixels
                     save_png(output / (name + ".png"), pixels)
                     print(name, state, flush=True)
                     return state["boxes"], pixels

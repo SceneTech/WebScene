@@ -1307,16 +1307,33 @@
             : std::chrono::steady_clock::time_point{};
 
         // Media matches and selector indexes belong to each browsing context.
-        // Recompute only contexts whose query truth changed, retaining relative
-        // lengths for layout to resolve against the new host viewport.
+        // Most relative lengths are retained for layout. Font sizes are
+        // computed during cascade, including those outside media queries.
         const auto refresh_context_styles = [&](v8::Local<v8::Context> css_context) {
             if (css_context.IsEmpty()) return;
             activate_css_cascade(css_context);
             v8::Context::Scope css_context_scope(css_context);
             std::vector<size_t> changed_rules;
-            if (!refresh_css_media_matches(&changed_rules)) return;
-            rebuild_css_rule_indexes_and_root_variables();
+            const auto media_changed = refresh_css_media_matches(&changed_rules);
+            bool viewport_fonts = false;
+            for (size_t index = 0; index < css_rules.size(); ++index) {
+                const auto& rule = css_rules[index];
+                if (!rule.media_matches) continue;
+                for (const auto& declaration : rule.declarations()) {
+                    if (declaration.name != "font-size" && declaration.name != "font") continue;
+                    if (declaration.value.find("vw") == std::string::npos
+                        && declaration.value.find("vh") == std::string::npos) continue;
+                    viewport_fonts = true;
+                    if (std::find(changed_rules.begin(), changed_rules.end(), index) == changed_rules.end())
+                        changed_rules.push_back(index);
+                    break;
+                }
+            }
+            if (changed_rules.empty()) return;
+            if (media_changed) rebuild_css_rule_indexes_and_root_variables();
+            if (viewport_fonts) ensure_layout();
             recascade_media_query_changes(active_root(), changed_rules);
+            if (viewport_fonts) document.mark_dirty();
         };
         refresh_context_styles(context.Get(isolate));
         for (auto& [id, persistent_context] : actual_frame_contexts) {

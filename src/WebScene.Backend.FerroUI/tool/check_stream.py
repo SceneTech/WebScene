@@ -67,6 +67,27 @@ def exercise(child, output):
 
     last_paint = None
 
+    def probe(name, expression):
+        pixels = None
+        send(script="console.log(JSON.stringify(" + expression + "))")
+        while True:
+            header = child.stdout.read(4)
+            if len(header) != 4:
+                raise RuntimeError(f"{name}: helper exited early ({child.poll()})")
+            value, = struct.unpack("<I", header)
+            length = value & 0x7fffffff
+            if length > WIDTH * HEIGHT * 4:
+                raise RuntimeError(f"{name}: invalid record size")
+            data = child.stdout.read(length)
+            if len(data) != length:
+                raise RuntimeError(f"{name}: truncated record")
+            if value >> 31:
+                message = json.loads(data)["message"]
+                return json.loads(message), pixels
+            if length != WIDTH * HEIGHT * 4:
+                raise RuntimeError(f"{name}: unexpected frame dimensions")
+            pixels = data
+
     def sample(name, checked, count, opened):
         nonlocal last_paint
         pixels = None
@@ -74,25 +95,9 @@ def exercise(child, output):
         # Wait for the expected state and the same complete image on two probes.
         for _ in range(40):
             previous = pixels
-            send(script="console.log(JSON.stringify(window.sample()))")
-            while True:
-                header = child.stdout.read(4)
-                if len(header) != 4:
-                    raise RuntimeError(f"{name}: helper exited early ({child.poll()})")
-                value, = struct.unpack("<I", header)
-                length = value & 0x7fffffff
-                if length > WIDTH * HEIGHT * 4:
-                    raise RuntimeError(f"{name}: invalid record size")
-                data = child.stdout.read(length)
-                if len(data) != length:
-                    raise RuntimeError(f"{name}: truncated record")
-                if value >> 31:
-                    message = json.loads(data)["message"]
-                    state = json.loads(message)
-                    break
-                if length != WIDTH * HEIGHT * 4:
-                    raise RuntimeError(f"{name}: unexpected frame dimensions")
-                pixels = data
+            state, frame = probe(name, "window.sample()")
+            if frame is not None:
+                pixels = frame
             # The JS worker can report the new state while a second copy of
             # the previous paint is still in the pipe. All steps here change
             # the UI. Do not accept the previous step's image as evidence.
@@ -125,6 +130,59 @@ def exercise(child, output):
     _, reset = sample("reset", False, "8 orders", False)
     if initial != reset:
         raise RuntimeError("Reset changed the initial pixels")
+    # Exercise actual style mutations between paints. A stored declaration
+    # or updated state flag alone does not establish that the layout changed.
+    send(script="""document.body.innerHTML = `
+      <style>#tracks{display:grid;width:360px;grid-template-columns:repeat(3,1fr);
+        grid-template-rows:40px 30px}#tracks.active{grid-template-rows:55px 30px}
+        #tracks.lock{grid-template-columns:repeat(2,1fr)!important}
+        #tracks.tall{grid-template-rows:80px!important}</style>
+      <div id="tracks"><div>label</div><div>second</div><div>third</div></div>
+      <div id="flow"><div style="height:16px;margin-bottom:16px;display:flex"></div><div id="wrap">
+      <div id="key" style="margin-top:12px;display:flex;height:21px"></div></div></div>
+      <div style="display:flex"><div id="item"><div style="height:16px;margin-bottom:16px"></div><div
+        id="limited" style="height:40px"><div style="margin-top:12px;height:20px"></div></div></div><div id="peer"></div></div>`;
+      window.tracks = document.getElementById('tracks');
+      window.rect = id => document.getElementById(id).getBoundingClientRect();
+      window.trackSize = () => { const r = document.querySelector('#tracks div').getBoundingClientRect();
+        return [r.width,r.height]; };
+      window.offsets = () => [rect('wrap').y-rect('flow').y,rect('key').y-rect('wrap').y];
+    """)
+
+    def check(expression, cases):
+        for mutation, expected in cases:
+            if mutation:
+                send(script=mutation)
+            actual, _ = probe(mutation or expression, expression)
+            if actual != expected:
+                raise RuntimeError(f"{expression} after {mutation}: {actual}, expected {expected}")
+
+    check("window.trackSize()", [
+        ("", [120, 40]),
+        ("tracks.style.cssText=\"grid-template:'a b' 70px / 1fr 1fr\"", [180, 70]),
+        ("tracks.className='tall'", [180, 80]),
+        ("tracks.className=''", [180, 70]),
+        ("tracks.style.cssText=''", [120, 40]),
+        ("tracks.style.gridTemplateColumns='repeat(4,1fr)'", [90, 40]),
+        ("tracks.className='active'", [90, 55]),
+        ("tracks.style.gridTemplateRows='60px 30px'", [90, 60]),
+        ("tracks.style.removeProperty('grid-template-columns')", [120, 60]),
+        ("tracks.className='lock'", [180, 60]),
+        ("tracks.style.setProperty('grid-template-columns','repeat(5,1fr)')", [180, 60]),
+        ("tracks.className=''", [72, 60]),
+        ("tracks.style.removeProperty('grid-template-rows')", [72, 40]),
+        ("tracks.setAttribute('style','grid-template-columns:repeat(4,1fr)')", [90, 40]),
+    ])
+    check("window.offsets()", [
+        ("", [32, 0]),
+        ("byId('wrap').style.paddingTop='2px'", [32, 14]),
+        ("byId('wrap').style.paddingTop='0';byId('flow').style.display='grid'", [32, 12]),
+    ])
+    check("[rect('item').height, rect('peer').height]", [
+        ("", [72, 72]),
+        ("byId('limited').style.height='';byId('limited').style.minHeight='44px'", [76, 76]),
+    ])
+    print("Grid track cascade and block margins passed", flush=True)
     child.stdin.close()
     # Read through EOF in case the last probe also queued a paint.
     while child.stdout.read(65536):

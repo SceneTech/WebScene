@@ -376,7 +376,47 @@ static bool parse_intrinsic_view_box(
     return parsed;
 }
 
-void native_document::layout_children(dom_node& parent)
+// A block-level flex or grid container participates in its outer block
+// flow. Its items never join this set across the formatting boundary.
+static bool block_level(const dom_node& node)
+{
+    const auto display = node.style.display;
+    return node.kind == dom_node_kind::element
+        && (display == display_mode::block || display == display_mode::list_item
+            || display == display_mode::flex || display == display_mode::grid);
+}
+
+const dom_node* native_document::adjoining_first_child(const dom_node& wrapper) const
+{
+    const auto& style = wrapper.style;
+    if (style.display != display_mode::block
+        || style.overflow_x != overflow_mode::visible
+        || style.overflow_y != overflow_mode::visible
+        || style.contain_stacking_context || style.content_visibility_hidden
+        || style.padding_top.value != 0 || style.padding_top.pixel_offset != 0
+        || style.border_top_width.value != 0 || style.border_top_width.pixel_offset != 0
+        || pseudo_generates_box(style.before_pseudo())
+        || wrapper.tag == "details") return nullptr;
+    for (auto* first : composed_children(wrapper)) {
+        if (first->style.display == display_mode::none
+            || is_out_of_flow(first->style.position)
+            || is_collapsible_whitespace_text(*first)) continue;
+        // Relative lengths need the wrapper's final containing size.
+        if (!block_level(*first) || first->style.floating != float_mode::none
+            || first->style.margin_top_auto
+            || first->style.margin_top.unit != length_unit::pixels) return nullptr;
+        return first;
+    }
+    return nullptr;
+}
+
+static float collapsed_margin(float previous, float outer, float inner)
+{
+    return std::max({0.0F, previous, outer, inner})
+        + std::min({0.0F, previous, outer, inner});
+}
+
+void native_document::layout_children(dom_node& parent, const dom_node* collapsed_start)
 {
     if (parent.style.has_pseudo_elements()) {
         parent.style.mutable_before_pseudo().layout = {};
@@ -3427,6 +3467,7 @@ void native_document::layout_children(dom_node& parent)
     auto right_float_edge = content.x + content.width;
     auto has_float_band = false;
     auto maximum_float_bottom = content.y;
+    const auto block_flow = !flex_container && !inline_flow && !is_grid_container(parent.style.display);
     std::optional<float> preceding_block_bottom_margin;
     for (auto* child : ordered_children) {
         // Out-of-flow generated boxes can have empty content while still
@@ -3737,6 +3778,7 @@ void native_document::layout_children(dom_node& parent)
         layout_rect assigned{};
         auto assigned_height_is_definite = false;
         auto vertical_margin_bottom = 0.0F;
+        const dom_node* child_collapsed_start = nullptr;
         if (horizontal) {
             if (flex_container && parent.style.flex_wrap) {
                 const auto line_known = wrapped_flex_line_indices.find(child);
@@ -3886,21 +3928,21 @@ void native_document::layout_children(dom_node& parent)
                 *child, child->style.margin_left, content.width, 0);
             auto margin_right = resolve_length(
                 *child, child->style.margin_right, content.width, 0);
-            const auto margin_top = child->style.margin_top_auto
-                ? automatic_margin_share
+            auto margin_top = child == collapsed_start ? 0.0F
+                : child->style.margin_top_auto ? automatic_margin_share
                 : resolve_length(*child, child->style.margin_top, content.height, 0);
             const auto margin_bottom = child->style.margin_bottom_auto
                 ? automatic_margin_share
                 : resolve_length(*child, child->style.margin_bottom, content.height, 0);
-            const auto adjoining_block = !flex_container && !inline_flow
-                && child->kind == dom_node_kind::element
-                && (child->style.display == display_mode::block
-                    || child->style.display == display_mode::list_item);
-            if (adjoining_block && preceding_block_bottom_margin.has_value() && !has_float_band) {
-                const auto previous = *preceding_block_bottom_margin;
-                const auto collapsed = std::max({0.0F, previous, margin_top})
-                    + std::min({0.0F, previous, margin_top});
-                cursor += collapsed - previous - margin_top;
+            if (block_flow && !has_float_band && block_level(*child)) {
+                // Collect a sibling, the block and its first in-flow box before
+                // combining signs. Place the wrapper itself at the collapsed
+                // edge and suppress only the margin already consumed here.
+                if (child != collapsed_start) child_collapsed_start = adjoining_first_child(*child);
+                const auto inner = child_collapsed_start == nullptr ? 0.0F
+                    : child_collapsed_start->style.margin_top.value;
+                const auto previous = preceding_block_bottom_margin.value_or(0.0F);
+                margin_top = collapsed_margin(previous, margin_top, inner) - previous;
             }
             vertical_margin_bottom = margin_bottom;
             // A definite flex main size makes each item's post-flexing main
@@ -4068,7 +4110,8 @@ void native_document::layout_children(dom_node& parent)
             *child,
             parent.layout,
             positioned,
-            assigned_height_is_definite);
+            assigned_height_is_definite,
+            child_collapsed_start);
         if (flex_container && horizontal && !parent.style.flex_wrap) {
             const auto alignment = child->style.align_self_specified
                 ? child->style.align_self : parent.style.align_items;
@@ -4146,12 +4189,8 @@ void native_document::layout_children(dom_node& parent)
                 + vertical_margin_bottom
                 + justify_gap;
         }
-        // This is adjacent nonempty sibling collapse only. Parent/child and
-        // self-collapsing empty-block chains require their own adjoining set.
-        if (!flex_container && !inline_flow && child->kind == dom_node_kind::element
-            && child->layout.height > 0
-            && (child->style.display == display_mode::block
-                || child->style.display == display_mode::list_item)) {
+        // Empty self-collapsing blocks need a separate adjoining chain.
+        if (block_flow && block_level(*child) && child->layout.height > 0) {
             preceding_block_bottom_margin = vertical_margin_bottom;
         } else {
             preceding_block_bottom_margin.reset();
@@ -4430,7 +4469,7 @@ void native_document::layout_children(dom_node& parent)
         // new range can clamp that offset to zero in this same pass. Re-run
         // this formatting context with the fresh offset so geometry, hit
         // testing, and retained scrollbar publication agree immediately.
-        layout_children(parent);
+        layout_children(parent, collapsed_start);
         return;
     }
     if (before_item.has_value()) {
@@ -4620,7 +4659,8 @@ float native_document::intrinsic_size(
 float native_document::compute_intrinsic_size(
     const dom_node& node,
     bool horizontal,
-    float available)
+    float available,
+    const dom_node* collapsed_start)
 {
 #if defined(WEBSCENE_NATIVE_ENGINE_INTRINSIC_SIZE_BRANCH_BENCHMARK)
     ++intrinsic_size_branch_counts_for_benchmark[0];
@@ -5241,6 +5281,9 @@ float native_document::compute_intrinsic_size(
         float result = 0;
         size_t accumulated_children = 0U;
         float inline_run = 0;
+        float previous_bottom = 0;
+        const auto block_flow = !horizontal && !children_horizontal && !flex_container
+            && !is_grid_container(node.style.display);
         for (const auto* child : intrinsic_items) {
             if (child->style.display == display_mode::none
                 || is_out_of_flow(child->style.position)
@@ -5251,12 +5294,30 @@ float native_document::compute_intrinsic_size(
                 result = std::max({result, strut, line});
                 continue;
             }
-            const auto child_size = intrinsic_size(*child, horizontal, available);
-            const auto child_margin = horizontal
-                ? resolve_length(*child, child->style.margin_left, available, 0)
-                    + resolve_length(*child, child->style.margin_right, available, 0)
-                : resolve_length(*child, child->style.margin_top, available, 0)
-                    + resolve_length(*child, child->style.margin_bottom, available, 0);
+            const auto adjoining = block_flow && block_level(*child)
+                && child->style.floating == float_mode::none;
+            const auto* first = adjoining && child != collapsed_start
+                ? adjoining_first_child(*child) : nullptr;
+            // Measure the wrapper without the margin consumed by this flow,
+            // before applying height constraints. This contextual measurement
+            // must not replace the ordinary intrinsic-size cache entry.
+            const auto child_size = first
+                ? compute_intrinsic_size(*child, horizontal, available, first)
+                : intrinsic_size(*child, horizontal, available);
+            auto child_margin = 0.0F;
+            if (horizontal) {
+                child_margin = resolve_length(*child, child->style.margin_left, available, 0)
+                    + resolve_length(*child, child->style.margin_right, available, 0);
+            } else {
+                const auto top = child == collapsed_start ? 0.0F
+                    : resolve_length(*child, child->style.margin_top, available, 0);
+                const auto bottom = resolve_length(*child, child->style.margin_bottom, available, 0);
+                const auto inner = first ? first->style.margin_top.value : 0.0F;
+                child_margin = bottom + (adjoining
+                    ? collapsed_margin(previous_bottom, top, inner) - previous_bottom : top);
+                if (adjoining && child_size > 0) previous_bottom = bottom;
+                else if (!is_collapsible_whitespace_text(*child)) previous_bottom = 0;
+            }
             if (!inline_flow && node.style.display == display_mode::block
                 && is_inline_level(child->style.display)
                 && !inline_item_contains_block_box(child)) {
@@ -5334,7 +5395,8 @@ void native_document::layout_child(
     dom_node& child,
     const layout_rect& containing_block,
     layout_rect assigned,
-    bool assigned_height_is_definite)
+    bool assigned_height_is_definite,
+    const dom_node* collapsed_start)
 {
     // A video's decoded size is intrinsic, not its used CSS height. Resolve
     // auto height from the final content width before transforms and parent flow
@@ -5451,7 +5513,7 @@ void native_document::layout_child(
             child.layout.height,
             static_cast<float>(lines.size()) * line_height);
     }
-    layout_children(child);
+    layout_children(child, collapsed_start);
     const auto parent_constrains_height = parent != nullptr
         && (parent->used_height_is_definite
             || is_specified(parent->style.height)
@@ -5548,7 +5610,7 @@ void native_document::layout_child(
             // Recompute overflow against the settled viewport. The provisional
             // content height also participates in scroll extents; retaining it
             // creates an empty scroll range after responsive content shrinks.
-            layout_children(child);
+            layout_children(child, collapsed_start);
         }
         if (std::abs(child.layout.height - previous_height) > 0.01F) {
             // layout_children() established scroll geometry from the
@@ -5631,7 +5693,7 @@ void native_document::layout_child(
                 + padding_bottom + border_bottom;
             if (expanded_height > child.layout.height + 0.01F) {
                 child.layout.height = expanded_height;
-                layout_children(child);
+                layout_children(child, collapsed_start);
             }
         }
     }
@@ -5669,7 +5731,7 @@ void native_document::layout_child(
             // against the pre-clamp intrinsic height. Reflow once against the
             // final used max-height so the principal box and its grid/flex
             // contents agree in the same layout pass.
-            layout_children(child);
+            layout_children(child, collapsed_start);
         } else {
             child.layout.height = capped_height;
         }

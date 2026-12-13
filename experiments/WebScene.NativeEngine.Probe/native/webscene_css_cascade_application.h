@@ -68,7 +68,10 @@ void apply_matched_declarations(dom_node& node,const cascaded_rule_order& order,
                         declaration.name,
                         declaration.value,
                         [&](std::string_view name, std::string_view) {
-                            wins = wins || name == "all" || name == inline_name;
+                            wins = wins || name == "all" || name == inline_name
+                                || (name == "grid-template"
+                                    && (inline_name == "grid-template-columns"
+                                        || inline_name == "grid-template-rows"));
                         });
                     if (wins) return true;
                 }
@@ -82,7 +85,7 @@ void apply_matched_declarations(dom_node& node,const cascaded_rule_order& order,
             const auto inherited_dimension = (name == "width" || name == "height")
                 && trim_css_view(value) == "inherit";
             const auto property_mask = css::property_mask(name);
-            const auto cold_inline = property_mask == 0U;
+            const auto cold_inline = property_mask == 0U || name == "grid-template";
             if (name.starts_with("--") || inline_important
                 || (!ordered_inline_replay
                     && !cold_inline
@@ -94,6 +97,17 @@ void apply_matched_declarations(dom_node& node,const cascaded_rule_order& order,
             node.style.inline_property_mask &= ~property_mask;
             apply({name, value, false}, true);
             node.style.inline_property_mask = retained_inline_mask;
+            // A normal inline shorthand supplies both axes, except those
+            // independently won by an important stylesheet declaration.
+            if (name == "grid-template" && !order.important().empty()) {
+                for_each_cascaded_declaration(order, false, [&](const css_declaration& winner) {
+                    if (winner.important && (winner.name == "grid-template-columns"
+                            || winner.name == "grid-template-rows"
+                            || winner.name == "grid-template-areas")) {
+                        apply(winner, false);
+                    }
+                });
+            }
         });
         // Inline transition declarations are stored separately from the hot
         // style object. Recascade clears cold animation state before applying

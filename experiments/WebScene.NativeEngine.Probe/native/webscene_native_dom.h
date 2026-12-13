@@ -2841,13 +2841,16 @@ private:
     float compute_intrinsic_size(
         const dom_node& node,
         bool horizontal,
-        float available);
-    void layout_children(dom_node& parent);
+        float available,
+        const dom_node* collapsed_start = nullptr);
+    const dom_node* adjoining_first_child(const dom_node& wrapper) const;
+    void layout_children(dom_node& parent, const dom_node* collapsed_start = nullptr);
     void layout_child(
         dom_node& child,
         const layout_rect& available,
         layout_rect assigned,
-        bool assigned_height_is_definite = false);
+        bool assigned_height_is_definite = false,
+        const dom_node* collapsed_start = nullptr);
     void append_scene(
         const dom_node& node,
         std::vector<webscene_scene_command>& commands,

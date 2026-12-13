@@ -685,6 +685,7 @@
         const std::optional<std::string> old_value = previous == node->attributes.end()
             ? std::nullopt
             : std::optional<std::string>(previous->second);
+        const bool had_grid = node->style.has_grid_data();
         node->clear_authored_style();
         node->style.clear_grid();
         node->style.clear_table();
@@ -700,6 +701,9 @@
         node->style.inline_property_mask |= inline_property_mask;
         sync_style_attribute(*node);
         self->recascade_connected_subtree(*node, "style.cssText");
+        // cssText clears and installs grid data before recascade snapshots
+        // the prior computed style. A changed track list can look unchanged.
+        if (had_grid || node->style.has_grid_data()) self->document.mark_dirty();
         self->notify_custom_element_attribute(
             *node, "style", old_value, node->attributes.at("style"));
     }

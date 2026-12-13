@@ -33,6 +33,12 @@ public:
            environment.reduced_motion==environment_.reduced_motion) return;
         environment_=environment;
         sheets_.set_environment(environment);
+        // The shared cascade resolves vw/vh font sizes from the viewport
+        // root before layout runs. Seed it on first render and every resize
+        // using the same minimum dimensions as native_document::layout.
+        auto& viewport=document_.body().layout;
+        viewport.width=std::max(1.0F,environment.width);
+        viewport.height=std::max(1.0F,environment.height);
         // Geometry can change even when no media query changes activation.
         document_.mark_dirty();
         invalidate();

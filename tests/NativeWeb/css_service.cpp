@@ -1706,6 +1706,17 @@ int main(int argc,char** argv) {
     session.set_environment({1000,600,false});
     if(session_flush()) return 164;
     if(!session.remove(1) || !session_flush() || tree_child.style.width.value==100) return 165;
+    // A native host resolves styles before layout, including the first frame.
+    auto fluid_sheet=webscene_native::css::prepare_stylesheet(
+        ".parent {font-size:5vh} .changed {font-size:clamp(16px,3vw,40px)}",
+        "asset://app/fluid.css",[](const auto&) {return true;});
+    if(!fluid_sheet) return 198;
+    session.replace(2,std::move(*fluid_sheet));
+    if(!session_flush() || tree_child.style.font_size!=30 || tree_parent.style.font_size!=30) return 199;
+    tree_document.layout(1000,600);
+    session.set_environment({800,400,false});
+    if(!session_flush() || tree_child.style.font_size!=24 || tree_parent.style.font_size!=20) return 200;
+    if(!session.remove(2) || !session_flush()) return 201;
     auto invalid_typed_sheet=webscene_native::css::prepare_stylesheet(R"CSS(
         @property --wrong-unit {
           syntax: '<angle>';

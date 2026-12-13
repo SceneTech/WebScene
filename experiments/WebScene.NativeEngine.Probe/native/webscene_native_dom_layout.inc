@@ -1571,6 +1571,7 @@ void native_document::layout_children(dom_node& parent, const dom_node* collapse
         std::pmr::vector<dom_node*> text_runs{&layout_scratch_->pool};
 #endif
         std::deque<dom_node> generated_whitespace_runs;
+        bool baseline_only = true;
         struct positioned_inline_item final {
             dom_node* node;
             size_t preceding_text_runs;
@@ -1626,6 +1627,10 @@ void native_document::layout_children(dom_node& parent, const dom_node* collapse
             // boxes. Flattening their text into the surrounding line discards
             // their own padding, background, and border geometry.
             if (node.style.display != display_mode::inline_flow || padded_inline_text(node)) return false;
+            // vertical-align belongs to the inline ancestor, not the text
+            // node. Keep explicitly positioned runs on the prior path.
+            const auto& alignment = node.style.textual().vertical_align;
+            if (!alignment.empty() && alignment != "baseline") baseline_only = false;
             const auto append_generated_whitespace = [&](const auto& pseudo) {
                 if (!pseudo_generates_box(pseudo)) return true;
                 // Whitespace-only generated inline content is a line-breaking
@@ -1970,6 +1975,66 @@ void native_document::layout_children(dom_node& parent, const dom_node* collapse
                 for (auto& anchor : static_anchors) {
                     anchor.x += offset_for_y(anchor.y);
                 }
+            }
+
+            // Horizontal alignment groups by line top. Only after that
+            // pass can we move differently sized runs onto a shared baseline.
+            // Do it before calculating inline bounds so hit testing, CSSOM and
+            // paint all use the same positions. Uniform runs need no extra
+            // measurements or line storage.
+            const auto first_size = resolved_font_size(*text_runs.front());
+            const auto first_height = resolved_line_height(*text_runs.front(), first_size);
+            const auto mixed_metrics = std::any_of(text_runs.begin() + 1, text_runs.end(),
+                [&](const dom_node* run) {
+                    const auto size = resolved_font_size(*run);
+                    return size != first_size || resolved_line_height(*run, size) != first_height;
+                });
+            if (baseline_only && mixed_metrics) {
+                struct inline_fragment_offset final {
+                    text_layout_fragment* fragment;
+                    float baseline;
+                };
+                std::pmr::vector<inline_fragment_offset> line{&layout_scratch_->pool};
+                float line_y = 0;
+                float above = 0;
+                float below = 0;
+                float extra_height = 0;
+                size_t anchor = 0;
+                const auto finish_line = [&] {
+                    if (line.empty()) return;
+                    float previous_height = 0;
+                    for (const auto& item : line) {
+                        previous_height = std::max(previous_height, item.fragment->height);
+                        item.fragment->y += extra_height + (above - item.baseline);
+                    }
+                    const auto used = above + below;
+                    while (anchor < static_anchors.size() && static_anchors[anchor].y <= line_y) {
+                        auto& box = static_anchors[anchor++];
+                        if (box.y == line_y && box.height > 0) box.height = used;
+                        box.y += extra_height;
+                    }
+                    extra_height += std::max(0.0F, used - previous_height);
+                    line.clear();
+                };
+                for (auto* run : text_runs) {
+                    if (run->text_layout_fragments.empty()) continue;
+                    const auto metrics = measure_text("Hg", *run);
+                    for (auto& fragment : run->text_layout_fragments) {
+                        if (fragment.y != line_y) finish_line();
+                        line_y = fragment.y;
+                        const auto baseline = metrics.ascent
+                            + (fragment.height - metrics.ascent - metrics.descent) * 0.5F;
+                        // Half-leading may be negative for a tight line height.
+                        // A single fragment must retain its authored height.
+                        const auto descent = fragment.height - baseline;
+                        above = line.empty() ? baseline : std::max(above, baseline);
+                        below = line.empty() ? descent : std::max(below, descent);
+                        line.push_back({&fragment, baseline});
+                    }
+                }
+                finish_line();
+                while (anchor < static_anchors.size()) static_anchors[anchor++].y += extra_height;
+                cursor_y += extra_height;
             }
 
             // A whitespace-only pseudo is flattened into a synthetic text run

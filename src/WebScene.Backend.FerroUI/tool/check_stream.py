@@ -183,6 +183,39 @@ def exercise(child, output):
         ("byId('limited').style.height='';byId('limited').style.minHeight='44px'", [76, 76]),
     ])
     print("Grid track cascade and block margins passed", flush=True)
+    # Check painted glyphs, not just the shared container. Red and blue H
+    # glyphs should end on the same baseline regardless of run order.
+    send(script="""document.body.innerHTML = `
+      <style>.big{color:red;font:48px/1.5 sans-serif}
+        .unit{color:blue;font:16px/1.5 sans-serif}</style>
+      <div id="amount"><span class="big">H</span><span class="unit">H</span></div>
+      <div id="price" style="text-align:center"><span class="unit">H</span><span class="big">H</span></div>
+      <div><span class="big" id="large">H</span><span id="top-unit" style="vertical-align:top">
+        <span class="unit">H</span></span></div>`""")
+    for _ in range(40):
+        boxes, pixels = probe("inline", "['amount','price'].map(id=>[rect(id).y,rect(id).height])")
+        if not pixels or len(boxes) != 2:
+            continue
+        baselines = []
+        for y, height in boxes:
+            red = blue = None
+            for row in range(max(0, round(y)), min(HEIGHT, round(y + height))):
+                for i in range(4 * row * WIDTH, 4 * (row + 1) * WIDTH, 4):
+                    if pixels[i] - pixels[i+2] > 160:
+                        red = row
+                    elif pixels[i+2] - pixels[i] > 160:
+                        blue = row
+            if red is not None and blue is not None:
+                baselines.append((red, blue))
+        if len(baselines) == 2:
+            save_png(output / "inline.png", pixels)
+            if any(abs(a - b) > 2 for a, b in baselines):
+                raise RuntimeError(f"Mixed-size glyph baselines differ: {baselines}")
+            print("Painted inline baselines", baselines, flush=True)
+            break
+    else:
+        raise RuntimeError("Missing mixed-size glyphs")
+    check("rect('top-unit').y - rect('large').y", [("", 0)])
     child.stdin.close()
     # Read through EOF in case the last probe also queued a paint.
     while child.stdout.read(65536):

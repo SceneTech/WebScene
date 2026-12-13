@@ -59,6 +59,13 @@ inline void reset_cascaded_style(dom_node& node,
         }
         if ((node.style.inline_property_mask & inline_grid) == 0U) {
             node.style.clear_grid();
+        } else if (!node.authored_style().declarations.contains("grid-template")) {
+            // Inline placement and named areas do not pin explicit tracks.
+            auto& grid = node.style.mutable_grid();
+            grid.template_columns.clear();
+            grid.template_rows.clear();
+            grid.subgrid_columns = grid.auto_repeat_columns = grid.fractional_rows = false;
+            grid.two_columns = grid.template_area_column_count > 1U;
         }
         if ((node.style.inline_property_mask & inline_width) == 0U) {
             node.style.width = {};

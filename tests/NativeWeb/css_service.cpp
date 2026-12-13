@@ -1251,6 +1251,59 @@ int main(int argc,char** argv) {
         if(std::abs(right.x-left.x-200)>.1f || std::abs(left.y-right.y-10)>.1f) return 229;
         if(std::abs(filters.scroll_content_width-300)>.1f) return 230;
     }
+    {
+        using namespace webscene_native;
+        native_document doc;
+        auto& column=doc.create_element("article");
+        column.style.display=display_mode::flex;
+        column.style.direction=flex_direction::column;
+        column.style.align_items=align_mode::stretch;
+        column.style.width={100,length_unit::pixels};
+        column.style.height={360,length_unit::pixels};
+        doc.append_child(doc.body(),column);
+        auto& paragraph=doc.create_element("p");
+        paragraph.style.display=display_mode::block;
+        paragraph.style.font_size=16;
+        paragraph.style.line_height=20;
+        auto& text=doc.create_node(dom_node_kind::text,"#text");
+        text.style.display=display_mode::inline_flow;
+        text.text_content="One two three four five six seven eight nine ten";
+        doc.append_child(paragraph,text);
+        doc.append_child(column,paragraph);
+        auto& footer=doc.create_element("footer");
+        footer.style.height={24,length_unit::pixels};
+        doc.append_child(column,footer);
+        doc.layout(1080,720);
+        if(paragraph.layout.height<40 || footer.layout.y<paragraph.layout.y+paragraph.layout.height-.1f)
+            return 241;
+        column.style.width={140,length_unit::pixels};
+        paragraph.style.min_height={120,length_unit::pixels};
+        paragraph.style.border_box=true;
+        paragraph.style.padding_top={4,length_unit::pixels};
+        paragraph.style.padding_bottom={4,length_unit::pixels};
+        doc.mark_dirty();
+        doc.layout(1080,720);
+        if(paragraph.layout.height!=120 || footer.layout.y!=paragraph.layout.y+120) return 247;
+        const auto size=[&]() {return css::resolved_declared_font_size(paragraph,"clamp(28px, 3vw, 40px)");};
+        if(std::abs(size()-32.4f)>.01f) return 242;
+        doc.layout(390,720);
+        if(size()!=28) return 243;
+        doc.layout(1800,720);
+        if(size()!=40 || css::resolved_declared_font_size(paragraph,"clamp(3em, 1px, 2em)")
+                !=3*css::inherited_font_size(paragraph)) return 244;
+
+        native_document photos;
+        auto& image=photos.create_element("img");
+        auto& caption=photos.create_element("figcaption");
+        photos.append_child(photos.body(),image);
+        photos.append_child(photos.body(),caption);
+        photos.layout(400,200);
+        if(image.paints_after_retained_canvas || !caption.paints_after_retained_canvas) return 245;
+        auto& canvas=photos.create_element("canvas");
+        photos.append_child(photos.body(),canvas);
+        photos.layout(400,200);
+        if(caption.paints_after_retained_canvas) return 246;
+    }
     std::unordered_map<std::string,std::string> variable_root;
     {
         auto& paragraph=styled_document.create_element("p");
@@ -1653,6 +1706,17 @@ int main(int argc,char** argv) {
     session.set_environment({1000,600,false});
     if(session_flush()) return 164;
     if(!session.remove(1) || !session_flush() || tree_child.style.width.value==100) return 165;
+    // A native host resolves styles before layout, including the first frame.
+    auto fluid_sheet=webscene_native::css::prepare_stylesheet(
+        ".parent {font-size:5vh} .changed {font-size:clamp(16px,3vw,40px)}",
+        "asset://app/fluid.css",[](const auto&) {return true;});
+    if(!fluid_sheet) return 198;
+    session.replace(2,std::move(*fluid_sheet));
+    if(!session_flush() || tree_child.style.font_size!=30 || tree_parent.style.font_size!=30) return 199;
+    tree_document.layout(1000,600);
+    session.set_environment({800,400,false});
+    if(!session_flush() || tree_child.style.font_size!=24 || tree_parent.style.font_size!=20) return 200;
+    if(!session.remove(2) || !session_flush()) return 201;
     auto invalid_typed_sheet=webscene_native::css::prepare_stylesheet(R"CSS(
         @property --wrong-unit {
           syntax: '<angle>';

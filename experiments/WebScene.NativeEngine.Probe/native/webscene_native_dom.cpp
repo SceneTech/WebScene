@@ -312,7 +312,7 @@ size_t count_retained_canvases(
 void update_retained_canvas_paint_phase(
     const native_document& document,
     dom_node& node,
-    bool& retained_canvas_seen,
+    bool& foreground_content_seen,
     size_t& retained_canvases_remaining)
 {
     // The presenter has one DOM backdrop before all retained canvases and one
@@ -320,14 +320,21 @@ void update_retained_canvas_paint_phase(
     // so a later canvas can paint above its own host background. Only DOM after
     // the final canvas can safely use the global overlay by document order.
     node.paints_after_retained_canvas =
-        retained_canvas_seen && retained_canvases_remaining == 0U;
+        foreground_content_seen && retained_canvases_remaining == 0U;
     if ((node.tag == "canvas" || node.tag == "video")
         && node.visible
         && node.style.display != display_mode::none) {
-        retained_canvas_seen = true;
+        foreground_content_seen = true;
         if (retained_canvases_remaining != 0U) {
             --retained_canvases_remaining;
         }
+    }
+    // Inline images are foreground draws. Keep later DOM backgrounds
+    // (for example an absolutely positioned caption gradient) above the
+    // photo, without counting images as retained canvas layers.
+    if (node.tag == "img" && node.visible && node.style.display != display_mode::none
+        && retained_canvases_remaining == 0U) {
+        foreground_content_seen = true;
     }
     const auto& composed_paint_order = document.composed_children(node);
 #if WEBSCENE_NATIVE_ENGINE_RETAINED_PAINT_ORDER_CONTROL
@@ -346,7 +353,7 @@ void update_retained_canvas_paint_phase(
             update_retained_canvas_paint_phase(
                 document,
                 *child,
-                retained_canvas_seen,
+                foreground_content_seen,
                 retained_canvases_remaining);
         }
         return;
@@ -367,7 +374,7 @@ void update_retained_canvas_paint_phase(
         update_retained_canvas_paint_phase(
             document,
             *child,
-            retained_canvas_seen,
+            foreground_content_seen,
             retained_canvases_remaining);
     }
 }

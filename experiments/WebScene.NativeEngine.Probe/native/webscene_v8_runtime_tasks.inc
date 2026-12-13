@@ -1307,16 +1307,20 @@
             : std::chrono::steady_clock::time_point{};
 
         // Media matches and selector indexes belong to each browsing context.
-        // Recompute only contexts whose query truth changed, retaining relative
-        // lengths for layout to resolve against the new host viewport.
+        // Most relative lengths are retained for layout. Font sizes are
+        // computed during cascade, including those outside media queries.
         const auto refresh_context_styles = [&](v8::Local<v8::Context> css_context) {
             if (css_context.IsEmpty()) return;
             activate_css_cascade(css_context);
             v8::Context::Scope css_context_scope(css_context);
             std::vector<size_t> changed_rules;
-            if (!refresh_css_media_matches(&changed_rules)) return;
-            rebuild_css_rule_indexes_and_root_variables();
-            recascade_media_query_changes(active_root(), changed_rules);
+            bool viewport_fonts = may_have_inline_viewport_fonts;
+            const auto media_changed = refresh_css_media_matches(&changed_rules, &viewport_fonts);
+            if (changed_rules.empty() && !viewport_fonts) return;
+            if (media_changed) rebuild_css_rule_indexes_and_root_variables();
+            if (viewport_fonts) ensure_layout();
+            recascade_media_query_changes(active_root(), changed_rules, may_have_inline_viewport_fonts);
+            if (viewport_fonts) document.mark_dirty();
         };
         refresh_context_styles(context.Get(isolate));
         for (auto& [id, persistent_context] : actual_frame_contexts) {

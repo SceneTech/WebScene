@@ -587,6 +587,9 @@ fn percent(value: &str) -> Option<f32> {
 fn gradient_stops(parts: &[&str], length: f32) -> Option<(Vec<skia_safe::Color4f>, Vec<f32>)> {
     parse_stops(parts, |token| {
         percent(token).or_else(|| {
+            if token == "0" {
+                return Some(0.);
+            }
             let n = token.strip_suffix("px")?.parse::<f32>().ok()? / length;
             n.is_finite().then_some(n)
         })
@@ -692,22 +695,110 @@ fn conic_gradient(s: &str, r: Rect) -> Option<skia_safe::Shader> {
     )
 }
 
-// A circle defaults to farthest-corner. Ellipses have different radii
-// and must not silently use the circular approximation.
+fn radial_length(value: &str, axis: f32) -> Option<f32> {
+    let n = if value == "0" {
+        0.
+    } else if let Some(px) = value.strip_suffix("px") {
+        px.parse().ok()?
+    } else {
+        percent(value)? * axis
+    };
+    n.is_finite().then_some(n)
+}
+
+// CSS Images 3. Percent radii are relative to the corresponding box axis.
+// Resolve the center in box space before translating it to the canvas.
+fn radial_geometry(preamble: &str, r: Rect) -> Option<(Point, f32, f32)> {
+    let tokens = preamble.split_whitespace().collect::<Vec<_>>();
+    let (size, position) = tokens.split_at(
+        tokens
+            .iter()
+            .position(|&s| s == "at")
+            .unwrap_or(tokens.len()),
+    );
+    let (w, h) = (r.width(), r.height());
+    let horizontal = |s: &str| match s {
+        "left" => Some(0.),
+        "center" => Some(w / 2.),
+        "right" => Some(w),
+        _ => radial_length(s, w),
+    };
+    let vertical = |s: &str| match s {
+        "top" => Some(0.),
+        "center" => Some(h / 2.),
+        "bottom" => Some(h),
+        _ => radial_length(s, h),
+    };
+    let (x, y) = match position {
+        [] => (w / 2., h / 2.),
+        ["at", "top" | "bottom"] => (w / 2., vertical(position[1])?),
+        ["at", a] => (horizontal(a)?, h / 2.),
+        ["at", a @ ("top" | "bottom"), b @ ("left" | "center" | "right")] => {
+            (horizontal(b)?, vertical(a)?)
+        }
+        ["at", a, b] => (horizontal(a)?, vertical(b)?),
+        _ => return None,
+    };
+    let (shape, size) = match size {
+        [shape @ ("circle" | "ellipse"), rest @ ..]
+        | [rest @ .., shape @ ("circle" | "ellipse")] => (*shape, rest),
+        _ => ("", size),
+    };
+    let (rx, ry) = match size {
+        [] | ["closest-side" | "farthest-side" | "closest-corner" | "farthest-corner"] => {
+            let extent = size.first().copied().unwrap_or("farthest-corner");
+            let choose = if extent.starts_with("closest") {
+                f32::min
+            } else {
+                f32::max
+            };
+            let dx = choose(x.abs(), (w - x).abs());
+            let dy = choose(y.abs(), (h - y).abs());
+            let corner = extent.ends_with("corner");
+            if shape == "circle" {
+                let radius = if corner { dx.hypot(dy) } else { choose(dx, dy) };
+                (radius, radius)
+            } else {
+                // A corner-sized ellipse keeps the side-sized aspect ratio.
+                let scale = if corner { std::f32::consts::SQRT_2 } else { 1. };
+                (dx * scale, dy * scale)
+            }
+        }
+        [length] if shape != "ellipse" && !length.ends_with('%') => {
+            let radius = radial_length(length, w)?;
+            (radius, radius)
+        }
+        [a, b] if shape != "circle" => (radial_length(a, w)?, radial_length(b, h)?),
+        _ => return None,
+    };
+    let center = Point::new(r.left + x, r.top + y);
+    (center.x.is_finite()
+        && center.y.is_finite()
+        && rx.is_finite()
+        && ry.is_finite()
+        && rx > 0.
+        && ry > 0.)
+        .then_some((center, rx, ry))
+}
+
 fn radial_gradient(s: &str, r: Rect) -> Option<skia_safe::Shader> {
     let s = s.strip_prefix("radial-gradient(")?.strip_suffix(')')?;
     let parts = split_components(s);
-    let (x, y) = match parts[0].split_whitespace().collect::<Vec<_>>().as_slice() {
-        ["circle"] | ["circle", "at", "center"] => (0.5, 0.5),
-        ["circle", "at", x, y] => (percent(x)?, percent(y)?),
-        _ => return None,
+    let first = *parts.first()?;
+    if first.is_empty() {
+        return None;
+    }
+    let (geometry, stops) = match radial_geometry(first, r) {
+        Some(geometry) => (geometry, &parts[1..]),
+        None => (radial_geometry("", r)?, parts.as_slice()),
     };
-    let radius =
-        (r.width() * x.abs().max((1. - x).abs())).hypot(r.height() * y.abs().max((1. - y).abs()));
-    let (colors, positions) = gradient_stops(&parts[1..], radius)?;
+    let (center, rx, ry) = geometry;
+    // CSS lengths along the gradient ray use the horizontal radius.
+    let (colors, positions) = gradient_stops(stops, rx)?;
+    let local = Matrix::new_all(rx, 0., center.x, 0., ry, center.y, 0., 0., 1.);
     use skia_safe::gradient::{Colors, Gradient, Interpolation};
     skia_safe::gradient::shaders::radial_gradient(
-        ((r.left + x * r.width(), r.top + y * r.height()), radius),
+        ((0., 0.), 1.),
         &Gradient::new(
             Colors::new(&colors, Some(&positions), skia_safe::TileMode::Clamp, None),
             Interpolation {
@@ -715,7 +806,7 @@ fn radial_gradient(s: &str, r: Rect) -> Option<skia_safe::Shader> {
                 ..Default::default()
             },
         ),
-        None,
+        &local,
     )
 }
 
@@ -1293,6 +1384,63 @@ mod tests {
             conic_gradient("conic-gradient(from .25turn at 50% 30%, red, blue)", rect).is_some()
         );
         assert!(conic_gradient("conic-gradient(from NaNdeg, red, blue)", rect).is_none());
+    }
+
+    #[test]
+    fn radial_geometry_resolves_shape_position_and_extent_in_box_space() {
+        let r = Rect::from_xywh(10., 20., 80., 40.);
+        let at = Point::new(30., 50.);
+        let sqrt2 = std::f32::consts::SQRT_2;
+        for (spec, expected) in [
+            ("", (Point::new(50., 40.), 40. * sqrt2, 20. * sqrt2)),
+            ("at 25% 75%", (at, 60. * sqrt2, 30. * sqrt2)),
+            ("ellipse 50% 12px at 20px 30px", (at, 40., 12.)),
+            (
+                "closest-corner ellipse at 25% 75%",
+                (at, 20. * sqrt2, 10. * sqrt2),
+            ),
+            ("circle closest-side at 25% 75%", (at, 10., 10.)),
+            (
+                "circle 14px at bottom left",
+                (Point::new(10., 60.), 14., 14.),
+            ),
+            ("farthest-side at top", (Point::new(50., 20.), 40., 40.)),
+        ] {
+            assert_eq!(radial_geometry(spec, r), Some(expected), "{spec}");
+        }
+        assert!(radial_gradient("radial-gradient(red, blue)", r).is_some());
+        for spec in [
+            "",
+            "ellipse 4px",
+            "circle 50%",
+            "circle 10px 20px",
+            "-2px",
+            "0 0",
+            "ellipse at",
+            "at NaNpx 0",
+        ] {
+            assert!(
+                radial_gradient(&format!("radial-gradient({spec}, red, blue)"), r).is_none(),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
+    fn ellipse_uses_horizontal_radius_for_pixel_stops() {
+        let mut s = scene(1, 0, 3);
+        s.strings.push(crate::scene::Resource::Text("webscene-bg-v2\tradial-gradient(ellipse 16px 8px, red 0 8px, blue 8px 100%)\trepeat\t0% 0%\tauto".into()));
+        s.commands.push(Command {
+            kind: 21,
+            width: 40.,
+            height: 40.,
+            ..Default::default()
+        });
+        let mut r = Renderer::default();
+        r.apply(&s).unwrap();
+        assert_eq!(pixel(&r, 26, 20), Color::RED);
+        assert_eq!(pixel(&r, 20, 26), Color::BLUE);
+        assert_eq!(pixel(&r, 29, 20), Color::BLUE);
     }
 
     #[test]

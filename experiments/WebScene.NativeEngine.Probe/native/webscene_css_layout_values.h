@@ -471,7 +471,7 @@ bool apply_grid_value(dom_node& node,const std::string& name,const std::string& 
             }
             decision.classification = "supported";
             decision.semantic_slice = "rectangular named grid template areas";
-        } else if (name == "grid-template-columns" && !is_inline(inline_grid)) {
+        } else if (name == "grid-template-columns") {
             auto& grid = node.style.mutable_grid();
             const auto first = value.find_first_not_of(" \t\r\n");
             const auto last = value.find_last_not_of(" \t\r\n");
@@ -507,7 +507,7 @@ bool apply_grid_value(dom_node& node,const std::string& name,const std::string& 
             decision.classification = "partially-supported";
             decision.semantic_slice =
                 "component grids with fixed, auto, fractional, minmax, and column subgrid tracks";
-        } else if (name == "grid-template-rows" && !is_inline(inline_grid)) {
+        } else if (name == "grid-template-rows") {
             auto& grid = node.style.mutable_grid();
             grid.template_rows = parse_simple_grid_tracks(value);
             grid.fractional_rows = std::any_of(

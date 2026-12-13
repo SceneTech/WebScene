@@ -40,6 +40,21 @@ pub struct FontSet {
     generation: u64,
 }
 
+#[derive(Clone)]
+struct SelectedFace {
+    face: Typeface,
+    embolden: bool,
+}
+
+impl SelectedFace {
+    fn system(face: Typeface) -> Self {
+        Self {
+            face,
+            embolden: false,
+        }
+    }
+}
+
 impl FontSet {
     /// Register trusted font bytes under the family and weight declared in CSS.
     /// Decoding support depends on the platform's Skia font manager.
@@ -61,13 +76,29 @@ impl FontSet {
         self.faces.push((family.trim().into(), weight, face));
     }
 
-    fn lookup(&self, family: &str, weight: i32) -> Option<Typeface> {
+    fn lookup(&self, family: &str, weight: i32) -> Option<SelectedFace> {
         self.faces
             .iter()
             .rev()
             .filter(|(name, _, _)| name.eq_ignore_ascii_case(family))
-            .min_by_key(|(_, w, _)| weight.abs_diff(*w))
-            .map(|(_, _, face)| face.clone())
+            // CSS Fonts 4 searches preferred directions before distance.
+            // In particular a 600 request should use an available 700 face
+            // ahead of a 500 face, regardless of registration order.
+            .min_by_key(|(_, w, _)| {
+                let tier = match weight {
+                    ..400 => u8::from(*w > weight),
+                    400..=500 if *w > 500 => 2,
+                    _ => u8::from(*w < weight),
+                };
+                (tier, weight.abs_diff(*w))
+            })
+            .map(|(_, declared, face)| SelectedFace {
+                face: face.clone(),
+                // A missing bold face can be synthesized from a lighter
+                // embedded face. Respect the CSS descriptor and avoid adding
+                // another stroke when the supplied font is already bold.
+                embolden: weight >= 600 && *declared < 600 && !face.is_bold(),
+            })
     }
 }
 
@@ -140,14 +171,18 @@ fn shape_paragraph(
         .split(',')
         .map(|f| generic_family(f.trim().trim_matches(['\'', '"'])))
         .collect();
-    let primary = families
-        .iter()
-        .find_map(|f| {
-            fonts
-                .lookup(f, weight)
-                .or_else(|| manager.match_family_style(f, style))
+    let select = |family: &&str| {
+        fonts.lookup(family, weight).or_else(|| {
+            manager
+                .match_family_style(family, style)
+                .map(SelectedFace::system)
         })
-        .or_else(|| manager.match_family_style(generic_family("sans-serif"), style));
+    };
+    let primary = families.iter().find_map(select).or_else(|| {
+        manager
+            .match_family_style(generic_family("sans-serif"), style)
+            .map(SelectedFace::system)
+    });
     let Some(primary) = primary else {
         return ShapedText {
             blob: None,
@@ -159,7 +194,7 @@ fn shape_paragraph(
         };
     };
     let size = if size.is_finite() { size.max(0.0) } else { 0.0 };
-    let (_, metrics) = Font::new(primary.clone(), size).metrics();
+    let (_, metrics) = Font::new(primary.face.clone(), size).metrics();
     let (mut ascent, mut descent) = (-metrics.ascent, metrics.descent);
     let mut builder = TextBlobBuilder::new();
     let mut x = 0.0;
@@ -171,26 +206,25 @@ fn shape_paragraph(
             let slice = &text[run.clone()];
             // Keep contiguous text with one face together so HarfBuzz can shape clusters,
             // kerning and ligatures. Unsupported scalars use the platform fallback face.
-            let mut segments: Vec<(usize, usize, Typeface)> = vec![];
+            let mut segments: Vec<(usize, usize, SelectedFace)> = vec![];
             for (offset, ch) in slice.char_indices() {
-                let face = if primary.unichar_to_glyph(ch as i32) != 0 {
+                let face = if primary.face.unichar_to_glyph(ch as i32) != 0 {
                     primary.clone()
                 } else {
                     families
                         .iter()
-                        .filter_map(|f| {
-                            fonts
-                                .lookup(f, weight)
-                                .or_else(|| manager.match_family_style(f, style))
+                        .filter_map(select)
+                        .find(|f| f.face.unichar_to_glyph(ch as i32) != 0)
+                        .or_else(|| {
+                            manager
+                                .match_family_style_character("", style, &[], ch as i32)
+                                .map(SelectedFace::system)
                         })
-                        .find(|f| f.unichar_to_glyph(ch as i32) != 0)
-                        .or_else(|| manager.match_family_style_character("", style, &[], ch as i32))
                         .unwrap_or_else(|| primary.clone())
                 };
-                if let Some(last) = segments
-                    .last_mut()
-                    .filter(|s| s.2.unique_id() == face.unique_id())
-                {
+                if let Some(last) = segments.last_mut().filter(|s| {
+                    s.2.face.unique_id() == face.face.unique_id() && s.2.embolden == face.embolden
+                }) {
                     last.1 = offset + ch.len_utf8();
                 } else {
                     segments.push((offset, offset + ch.len_utf8(), face));
@@ -199,8 +233,9 @@ fn shape_paragraph(
             if rtl {
                 segments.reverse();
             }
-            for (start, end, face) in segments {
+            for (start, end, SelectedFace { face, embolden }) in segments {
                 let mut font = Font::new(face.clone(), size);
+                font.set_embolden(embolden);
                 // Keep HarfBuzz fractional advances when Skia rasterizes glyphs.
                 // Whole-pixel origins visibly change spacing at small UI sizes.
                 font.set_subpixel(true);
@@ -412,6 +447,58 @@ mod tests {
 #[cfg(test)]
 mod private_font_tests {
     use super::*;
+    #[test]
+    fn synthesize_bold_only_for_a_missing_private_weight() {
+        let manager = FontMgr::default();
+        let family = generic_family("sans-serif");
+        let regular = manager
+            .match_family_style(family, FontStyle::normal())
+            .unwrap();
+        let mut fonts = FontSet::default();
+        fonts.insert("Fixture", 400, regular.clone());
+        assert!(!fonts.lookup("Fixture", 500).unwrap().embolden);
+        assert!(fonts.lookup("Fixture", 600).unwrap().embolden);
+        let ink = |fonts: &FontSet, weight| {
+            let text = paragraph(fonts, "Meter", "Fixture", 36., weight, 0., 0.);
+            let mut surface = skia_safe::surfaces::raster_n32_premul((200, 80)).unwrap();
+            surface.canvas().clear(skia_safe::Color::TRANSPARENT);
+            text.paint(surface.canvas(), (4., 4.), &Paint::default());
+            let pixels = surface.peek_pixels().unwrap();
+            let mut coverage = 0u64;
+            for y in 0..80 {
+                for x in 0..200 {
+                    coverage += u64::from(pixels.get_color((x, y)).a());
+                }
+            }
+            (text.width, coverage)
+        };
+        let normal = ink(&fonts, 400);
+        let bold = ink(&fonts, 700);
+        assert_eq!(normal.0, bold.0);
+        assert!(bold.1 > normal.1);
+        // Declared weight takes precedence even for a renamed regular file.
+        fonts.insert("Fixture", 700, regular);
+        assert_eq!(ink(&fonts, 700), normal);
+        let bold_face = manager
+            .match_family_style(family, FontStyle::bold())
+            .unwrap();
+        assert!(bold_face.is_bold());
+        fonts.insert("Multiple", 700, bold_face.clone());
+        fonts.insert(
+            "Multiple",
+            500,
+            manager
+                .match_family_style(family, FontStyle::normal())
+                .unwrap(),
+        );
+        let selected = fonts.lookup("Multiple", 600).unwrap();
+        assert_eq!(selected.face.unique_id(), bold_face.unique_id());
+        assert!(!selected.embolden);
+        assert!(!fonts.lookup("Multiple", 400).unwrap().face.is_bold());
+        fonts.insert("AlreadyBold", 400, bold_face);
+        assert!(!fonts.lookup("AlreadyBold", 700).unwrap().embolden);
+    }
+
     #[test]
     fn font_alias_does_not_leak_between_documents_or_layout_cache_entries() {
         let measure = |set| {

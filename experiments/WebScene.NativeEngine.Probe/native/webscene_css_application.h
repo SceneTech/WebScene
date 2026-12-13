@@ -324,7 +324,11 @@ void apply_declaration(native_document& document,dom_node& node,
         node.style.mutable_custom_properties().dependent_values[
             declaration.name] = declaration.value;
     }
-    on_resolved(contains_variable);
+    if constexpr (requires { on_resolved(contains_variable, value); }) {
+        on_resolved(contains_variable, value);
+    } else {
+        on_resolved(contains_variable);
+    }
     apply_resolved_declaration(
         document,
         node,

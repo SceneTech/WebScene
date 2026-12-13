@@ -231,6 +231,20 @@
         return effective_document_base(root);
     }
 
+    // Inline declarations have no rule index. Keep a conservative fast-path
+    // guard for pages that have never authored a viewport-dependent font.
+    bool may_have_inline_viewport_fonts{false};
+
+    // Remember stylesheet expressions that actually resolved to viewport
+    // units. Bound the cache even when scripts replace rules indefinitely.
+    // Collisions or removed rules can only cause extra recalculations.
+    std::array<bool, 1024> viewport_font_expressions{};
+    bool& viewport_font_slot(const std::string& value)
+    {
+        return viewport_font_expressions[
+            std::hash<std::string>{}(value) % viewport_font_expressions.size()];
+    }
+
     void apply_css_declaration(
         dom_node& node,
         const css_declaration& declaration,
@@ -309,7 +323,13 @@
                     view_box.clear();
                 }
                 return true;
-            },[&](bool contains_variable) {
+            },[&](bool contains_variable, const std::string& computed) {
+                // Check the substituted value. A fixed token like var(--body)
+                // alone must not recascade the entire document on each resize.
+                if (css::viewport_font_candidate(name, computed, false)) {
+                    if (inline_origin) may_have_inline_viewport_fonts = true;
+                    else if (contains_variable) viewport_font_slot(declaration.value) = true;
+                }
                 if(contains_variable && is_paint_property(name))
                     record_composition("css-custom-property-to-paint",node.id);
             },defer_transition_configuration);
@@ -1258,7 +1278,8 @@
     // conservative complete-subtree path.
     void recascade_media_query_changes(
         dom_node& root,
-        std::span<const size_t> changed_rules)
+        std::span<const size_t> changed_rules,
+        bool refresh_inline_fonts = false)
     {
         const auto trace_transition =
             std::getenv("WEBSCENE_TRACE_RECASCADE_ROOTS") != nullptr;
@@ -1267,7 +1288,7 @@
             : std::chrono::steady_clock::time_point{};
         webscene_frame_trace::scope invalidation_trace(
             frame_trace, "media-invalidation-start", "media-invalidation-end", 0);
-        if (changed_rules.empty()) return;
+        if (changed_rules.empty() && !refresh_inline_fonts) return;
         // Media truth changes, but this synchronous matching/cascade pass does
         // not mutate the DOM or dispatch authored callbacks. Reuse sibling
         // positions and selector prefixes across its subjects, then discard
@@ -1592,6 +1613,13 @@
                 }
                 has_request = !matching.ordinary.empty()
                     || !matching.pseudo.empty();
+                if (refresh_inline_fonts && node.has_authored_style()) {
+                    for (const auto& [name, value] : node.authored_style().declarations) {
+                        if (!css::viewport_font_candidate(name, value)) continue;
+                        classify_declaration(effect, {name, value, false});
+                        has_request = true;
+                    }
+                }
                 full_cascade = has_request;
                 if (has_request) ++changed_rule_subjects;
                 for (const auto& variable : effect.changed_variables) {

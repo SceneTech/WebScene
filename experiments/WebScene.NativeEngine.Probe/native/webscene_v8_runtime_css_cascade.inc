@@ -235,6 +235,16 @@
     // guard for pages that have never authored a viewport-dependent font.
     bool may_have_inline_viewport_fonts{false};
 
+    // Remember stylesheet expressions that actually resolved to viewport
+    // units. Bound the cache even when scripts replace rules indefinitely.
+    // Collisions or removed rules can only cause extra recalculations.
+    std::array<bool, 1024> viewport_font_expressions{};
+    bool& viewport_font_slot(const std::string& value)
+    {
+        return viewport_font_expressions[
+            std::hash<std::string>{}(value) % viewport_font_expressions.size()];
+    }
+
     void apply_css_declaration(
         dom_node& node,
         const css_declaration& declaration,
@@ -247,8 +257,6 @@
         }
 #endif
         const auto& name = declaration.name;
-        if (inline_origin && css::viewport_font_candidate(name, declaration.value))
-            may_have_inline_viewport_fonts = true;
         if (name == "-moz-transform" || name == "-webkit-transform"
             || name == "grid-gap" || name == "grid-row-gap" || name == "grid-column-gap") {
             feature_decision alias_decision(
@@ -315,7 +323,13 @@
                     view_box.clear();
                 }
                 return true;
-            },[&](bool contains_variable) {
+            },[&](bool contains_variable, const std::string& computed) {
+                // Check the substituted value. A fixed token like var(--body)
+                // alone must not recascade the entire document on each resize.
+                if (css::viewport_font_candidate(name, computed, false)) {
+                    if (inline_origin) may_have_inline_viewport_fonts = true;
+                    else if (contains_variable) viewport_font_slot(declaration.value) = true;
+                }
                 if(contains_variable && is_paint_property(name))
                     record_composition("css-custom-property-to-paint",node.id);
             },defer_transition_configuration);

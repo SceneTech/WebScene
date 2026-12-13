@@ -1070,6 +1070,10 @@
             if (viewport_fonts && matches) {
                 for (const auto& declaration : rule.declarations()) {
                     if (!css::viewport_font_candidate(declaration.name, declaration.value)) continue;
+                    // Pseudo-elements have their own declaration resolver.
+                    if (rule.payload->pseudo_kind == 0
+                        && !css::viewport_font_candidate(declaration.name, declaration.value, false)
+                        && !viewport_font_slot(declaration.value)) continue;
                     font_changed = true;
                     *viewport_fonts = true;
                     break;

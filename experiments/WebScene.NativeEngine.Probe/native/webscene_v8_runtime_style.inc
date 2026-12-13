@@ -845,7 +845,7 @@
         }
         authored.declarations[canonical_name] = specified_value;
         authored.record_declaration_order(canonical_name);
-        if (css::viewport_font_candidate(canonical_name, specified_value))
+        if (css::viewport_font_candidate(canonical_name, specified_value, false))
             self->may_have_inline_viewport_fonts = true;
         if (important) authored.important_declarations.insert(canonical_name);
         else authored.important_declarations.erase(canonical_name);
@@ -2664,13 +2664,19 @@
         }
         authored.declarations[canonical_name] = specified_value;
         authored.record_declaration_order(canonical_name);
-        if (css::viewport_font_candidate(canonical_name, specified_value))
+        if (css::viewport_font_candidate(canonical_name, specified_value, false))
             self->may_have_inline_viewport_fonts = true;
         authored.important_declarations.erase(canonical_name);
         if (canonical_name == "all") {
             self->apply_css_declaration(
                 *node, {canonical_name, specified_value, false}, true);
             node->style.inline_property_mask |= property_mask;
+        } else if ((canonical_name == "font-size" || canonical_name == "font")
+            && value.find("var(") != std::string::npos) {
+            const auto prior = node->style.inline_property_mask;
+            node->style.inline_property_mask &= ~property_mask;
+            self->apply_css_declaration(*node, {canonical_name, specified_value, false}, true);
+            node->style.inline_property_mask = prior | property_mask;
         } else if (canonical_name == "grid-template-areas") {
             css::apply_grid_template_areas(node->style, value);
             node->style.inline_property_mask |= inline_grid;

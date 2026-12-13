@@ -79,6 +79,20 @@ fn check_viewport_fonts() {
         window.__webSceneComponentReady=true;
         </script>"#,
     );
+    // Variable-only CSSOM writes must participate even when the stylesheet
+    // has no viewport declaration for a font property.
+    check_font_document(
+        br#"<style>:root{--base:clamp(28px,3vw,40px);--fluid:var(--base)}
+        h1,h2,h3,h4{line-height:1;margin:0}</style>
+        <h1>Named property</h1><h2>Setter</h2><h3>Priority</h3><h4>Fallback</h4>
+        <script>
+        document.querySelector('h1').style.fontSize='var(--fluid)';
+        document.querySelector('h2').style.setProperty('font-size','var(--fluid)');
+        document.querySelector('h3').style.setProperty('font-size','var(--fluid)','important');
+        document.querySelector('h4').style.fontSize='var(--missing,var(--base))';
+        window.__webSceneComponentReady=true;
+        </script>"#,
+    );
 }
 
 fn check_font_document(html: &[u8]) {

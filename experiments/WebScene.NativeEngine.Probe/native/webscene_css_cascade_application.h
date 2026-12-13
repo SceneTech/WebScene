@@ -7,12 +7,13 @@
 namespace webscene_native::css {
 // Custom properties can resolve differently on each matched element. Keep
 // var() consumers eligible even when the units occur only in an alias.
-inline bool viewport_font_candidate(std::string_view name, std::string_view value)
+inline bool viewport_font_candidate(
+    std::string_view name, std::string_view value, bool include_variables = true)
 {
     return (name == "font-size" || name == "font")
         && (value.find("vw") != std::string_view::npos
             || value.find("vh") != std::string_view::npos
-            || value.find("var(") != std::string_view::npos);
+            || (include_variables && value.find("var(") != std::string_view::npos));
 }
 
 // Input rules are already matched and sorted in ascending cascade precedence.

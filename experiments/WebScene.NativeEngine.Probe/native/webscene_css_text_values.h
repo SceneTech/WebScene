@@ -63,19 +63,31 @@ inline float resolved_declared_font_size_from_parent(
 {
     if (value == "inherit" || value == "unset") return -1.0F;
     if (value == "initial" || value == "revert") return 14.0F;
-    const auto parsed = native_document::parse_length(value);
-    if (parsed.unit == length_unit::em) {
-        return std::max(0.0F, parsed.value * parent_font_size);
+    const auto term = [&](const std::string& token) {
+        const auto parsed = native_document::parse_length(token);
+        if (parsed.unit == length_unit::em) return parsed.value * parent_font_size;
+        if (parsed.unit == length_unit::rem) {
+            const auto root_size = node.tag == "html" ? 16.0F : document_root_font_size(node);
+            return parsed.value * root_size;
+        }
+        if (parsed.unit == length_unit::percent)
+            return parsed.value * parent_font_size / 100.0F + parsed.pixel_offset;
+        if (parsed.unit == length_unit::viewport_width || parsed.unit == length_unit::viewport_height) {
+            const auto* root = &node;
+            while (root->parent != nullptr) root = root->parent;
+            const auto axis = parsed.unit == length_unit::viewport_width
+                ? root->layout.width : root->layout.height;
+            return parsed.value * axis / 100.0F + parsed.pixel_offset;
+        }
+        return parsed.value;
+    };
+    if (value.starts_with("clamp(") && value.ends_with(')')) {
+        const auto args = split_css_image_layers(std::string_view(value).substr(6, value.size() - 7));
+        if (args.size() != 3U) return -1.0F;
+        // CSS Values 4 gives the minimum precedence over a smaller maximum.
+        return std::max({0.0F, term(args[0]), std::min(term(args[1]), term(args[2]))});
     }
-    if (parsed.unit == length_unit::rem) {
-        const auto root_size = node.tag == "html" ? 16.0F : document_root_font_size(node);
-        return std::max(0.0F, parsed.value * root_size);
-    }
-    if (parsed.unit == length_unit::percent) {
-        return std::max(0.0F,
-            parsed.value * parent_font_size / 100.0F + parsed.pixel_offset);
-    }
-    return std::max(0.0F, parsed.value);
+    return std::max(0.0F, term(value));
 }
 
 inline float resolved_declared_font_size(const dom_node& node, const std::string& value)

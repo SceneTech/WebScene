@@ -308,12 +308,12 @@ void native_document::layout(float viewport_width, float viewport_height)
     trace_phase("sticky");
     update_paint_z_index(*this, *body_);
     trace_phase("paint-order");
-    auto retained_canvas_seen = false;
+    auto foreground_content_seen = false;
     auto retained_canvases_remaining = count_retained_canvases(*this, *body_);
     update_retained_canvas_paint_phase(
         *this,
         *body_,
-        retained_canvas_seen,
+        foreground_content_seen,
         retained_canvases_remaining);
     trace_phase("canvas-retention");
     // The pool normally retains only the high-water scratch blocks needed by
@@ -3143,11 +3143,35 @@ void native_document::layout_children(dom_node& parent)
                 grow += std::max(0.0F, child->style.flex_grow);
             }
         } else {
-            const auto intrinsic = constrain_size(
-                *child,
-                horizontal,
-                intrinsic_size(*child, horizontal, main_available),
-                main_available);
+            auto natural = intrinsic_size(*child, horizontal, main_available);
+            // A stretched column item has a known inline size. A single
+            // paragraph's wrapped lines contribute to its flex base before
+            // free space is assigned to auto margins or growing siblings.
+            if (flex_container && !horizontal && child->style.display == display_mode::block
+                && (child->style.align_self_specified ? child->style.align_self : parent.style.align_items)
+                    == align_mode::stretch
+                && !is_specified(child->style.width) && content.width > 0) {
+                const auto& children = composed_children(*child);
+                if (children.size() == 1U && children.front()->tag == "#text"
+                    && resolved_white_space_wraps(*children.front())) {
+                    const auto& text = *children.front();
+                    const auto& style = child->style;
+                    const auto width = constrain_size(*child, true, content.width
+                        - resolve_length(*child, style.margin_left, content.width, 0)
+                        - resolve_length(*child, style.margin_right, content.width, 0), content.width)
+                        - resolve_length(*child, style.padding_left, content.width, 0)
+                        - resolve_length(*child, style.padding_right, content.width, 0)
+                        - resolve_length(*child, style.border_left_width, content.width, 0)
+                        - resolve_length(*child, style.border_right_width, content.width, 0);
+                    if (width > 0 && intrinsic_size(text, true, width) > width) {
+                        const auto lines = wrap_text_lines(text.text_content, width, text, true);
+                        if (lines.size() > 1U)
+                            natural += static_cast<float>(lines.size() - 1U)
+                                * resolved_line_height(text, resolved_font_size(text));
+                    }
+                }
+            }
+            const auto intrinsic = constrain_size(*child, horizontal, natural, main_available);
             if (intrinsic > 0) {
                 flex_base_main_sizes.emplace(child, intrinsic);
                 fixed += intrinsic;
@@ -3210,7 +3234,11 @@ void native_document::layout_children(dom_node& parent)
 
     float cursor = 0;
     const auto remaining = std::max(0.0F, main_available - fixed);
-    const auto overflow = flex_container && !parent.style.flex_wrap
+    // A provisional zero-height grid measurement asks for the column's
+    // content contribution. Shrinking against that zero hides wrapped lines.
+    const auto measuring_column = !horizontal && !parent.used_height_is_definite
+        && !is_specified(parent.style.height) && main_available <= 0.0F;
+    const auto overflow = flex_container && !parent.style.flex_wrap && !measuring_column
         ? std::max(0.0F, fixed - main_available) : 0.0F;
     std::pmr::unordered_map<const dom_node*, float> flex_shrunk_main_sizes{
         &layout_scratch_->pool};
@@ -3875,7 +3903,10 @@ void native_document::layout_children(dom_node& parent)
             // not provide the same percentage basis.
             assigned_height_is_definite = flex_container
                 && parent.used_height_is_definite;
-            const auto intrinsic_height = intrinsic_size(*child, false, content.height);
+            const auto measured = flex_base_main_sizes.find(child);
+            const auto intrinsic_height = flex_container && !is_specified(child->style.height)
+                && measured != flex_base_main_sizes.end()
+                ? measured->second : intrinsic_size(*child, false, content.height);
             auto height = flex_container && is_specified(child->style.flex_basis)
                 ? flex_base_main_sizes.at(child)
                     + (grow > 0

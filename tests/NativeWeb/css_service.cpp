@@ -1276,6 +1276,14 @@ int main(int argc,char** argv) {
         doc.layout(1080,720);
         if(paragraph.layout.height<40 || footer.layout.y<paragraph.layout.y+paragraph.layout.height-.1f)
             return 241;
+        column.style.width={140,length_unit::pixels};
+        paragraph.style.min_height={120,length_unit::pixels};
+        paragraph.style.border_box=true;
+        paragraph.style.padding_top={4,length_unit::pixels};
+        paragraph.style.padding_bottom={4,length_unit::pixels};
+        doc.mark_dirty();
+        doc.layout(1080,720);
+        if(paragraph.layout.height!=120 || footer.layout.y!=paragraph.layout.y+120) return 247;
         const auto size=[&]() {return css::resolved_declared_font_size(paragraph,"clamp(28px, 3vw, 40px)");};
         if(std::abs(size()-32.4f)>.01f) return 242;
         doc.layout(390,720);

@@ -3165,9 +3165,16 @@ void native_document::layout_children(dom_node& parent)
                         - resolve_length(*child, style.border_right_width, content.width, 0);
                     if (width > 0 && intrinsic_size(text, true, width) > width) {
                         const auto lines = wrap_text_lines(text.text_content, width, text, true);
-                        if (lines.size() > 1U)
-                            natural += static_cast<float>(lines.size() - 1U)
-                                * resolved_line_height(text, resolved_font_size(text));
+                        // intrinsic_size may already include a minimum. A
+                        // wrapped paragraph consumes that space before it
+                        // contributes any additional height to the column.
+                        const auto wrapped = static_cast<float>(lines.size())
+                            * resolved_line_height(text, resolved_font_size(text))
+                            + resolve_vertical_padding(*child, style.padding_top, main_available, 0)
+                            + resolve_vertical_padding(*child, style.padding_bottom, main_available, 0)
+                            + resolve_length(*child, style.border_top_width, main_available, 0)
+                            + resolve_length(*child, style.border_bottom_width, main_available, 0);
+                        natural = std::max(natural, wrapped);
                     }
                 }
             }

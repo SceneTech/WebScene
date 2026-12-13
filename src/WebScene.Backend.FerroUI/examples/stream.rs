@@ -54,6 +54,13 @@ fn next_message(input: &mut impl BufRead, limit: usize) -> io::Result<Option<Val
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Keep a single readable build label in the executable. Packaging checks
+    // these exact bytes without starting a helper or changing the wire format.
+    std::hint::black_box(concat!(
+        "WebScene.FrameStream/1/",
+        env!("WEBSCENE_FRAME_IDENTITY"),
+        "\0"
+    ));
     let (tx, rx) = mpsc::sync_channel(64);
     thread::spawn(move || {
         let mut input = io::stdin().lock();

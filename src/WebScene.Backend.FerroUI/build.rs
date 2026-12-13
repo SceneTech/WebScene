@@ -1,4 +1,36 @@
+use std::env;
+
+// Only the disposable stream example consumes this label. Ordinary builds
+// without a source revision remain usable outside release packaging.
+fn frame_identity() -> Option<String> {
+    if env::var("PROFILE").ok()?.as_str() != "release" {
+        return None;
+    }
+    println!("cargo:rerun-if-env-changed=WEBSCENE_FRAME_REVISION");
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    let revision = env::var("WEBSCENE_FRAME_REVISION")
+        .or_else(|_| env::var("GITHUB_SHA"))
+        .ok()?;
+    if revision.len() != 40 || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let system = match env::var("CARGO_CFG_TARGET_OS").ok()?.as_str() {
+        "macos" => "osx",
+        "windows" => "win",
+        "linux" => "linux",
+        _ => return None,
+    };
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").ok()?.as_str() {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        _ => return None,
+    };
+    Some(format!("{system}-{arch}/{}", revision.to_ascii_lowercase()))
+}
+
 fn main() {
+    let identity = frame_identity().unwrap_or_else(|| "unversioned".into());
+    println!("cargo:rustc-env=WEBSCENE_FRAME_IDENTITY={identity}");
     println!("cargo:rerun-if-changed=include/webscene_native_engine.h");
     bindgen::Builder::default()
         .header("include/webscene_native_engine.h")

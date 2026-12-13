@@ -105,6 +105,12 @@ def pack(stream, engine, rid, version, revision, output, development=False):
         files[library] = engine.read_bytes()
         files["icudtl.dat"] = engine.with_name("icudtl.dat").read_bytes()
     else:
+        # Read the same bytes we archive. This catches accidental build mixups,
+        # not malicious claims. Only package binaries from a trusted build.
+        marker = b"WebScene.FrameStream/1/"
+        expected = marker + f"{rid}/{revision}\0".encode()
+        if files[helper].count(marker) != 1 or expected not in files[helper]:
+            raise ValueError("Missing, ambiguous or mismatched release stream identity")
         with tempfile.TemporaryDirectory() as folder, zipfile.ZipFile(engine) as package:
             files.update(native_metadata(package, rid, version, revision))
             verified = install(package, rid, version, Path(folder), local=True)

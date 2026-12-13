@@ -12,6 +12,10 @@ from test_fetch_runtime import graphics, package, VERSION
 REVISION = "a" * 40
 
 
+def stream_fixture(rid, revision=REVISION):
+    return b"binary" + f"WebScene.FrameStream/1/{rid}/{revision}\0".encode() + b"payload"
+
+
 def metadata(rid):
     name = "WebScene.NativeEngine.Runtime." + rid
     spec = (f'<package xmlns="urn:nuspec"><metadata><id>{name}</id><version>{VERSION}</version>'
@@ -40,7 +44,7 @@ class FrameBundleTest(unittest.TestCase):
             with self.subTest(rid=rid), tempfile.TemporaryDirectory() as folder, package(rid, extra=extra) as runtime:
                 root = Path(folder)
                 stream = root / "stream"
-                stream.write_bytes(b"frame helper")
+                stream.write_bytes(stream_fixture(rid))
                 engine = root / "native.nupkg"
                 engine.write_bytes(runtime.fp.getvalue())
                 args = stream, engine, rid, VERSION, REVISION
@@ -66,8 +70,31 @@ class FrameBundleTest(unittest.TestCase):
                     unpack(archive, first["archiveSha256"], root / "installed")
                 with self.assertRaises(ValueError):
                     pack(stream, engine, rid, "1.0.99", REVISION, root / "other")
-                with self.assertRaises(ValueError):
+                stream.write_bytes(stream_fixture(rid, "b" * 40))
+                with self.assertRaisesRegex(ValueError, "Native package commit"):
                     pack(stream, engine, rid, VERSION, "b" * 40, root / "other")
+
+    def test_release_requires_one_matching_stream_identity(self):
+        rid = "linux-x64"
+        with tempfile.TemporaryDirectory() as folder, package(rid, extra=metadata(rid)) as runtime:
+            root = Path(folder)
+            stream = root / "stream"
+            engine = root / "native.nupkg"
+            engine.write_bytes(runtime.fp.getvalue())
+            for problem, binary in {
+                "missing": b"old build",
+                "wrong platform": stream_fixture("win-x64"),
+                "wrong architecture": stream_fixture("linux-arm64"),
+                "different revision": stream_fixture(rid, "b" * 40),
+                "truncated": stream_fixture(rid).split(b"\0")[0],
+                "conflicting": stream_fixture(rid) + stream_fixture("win-x64"),
+                "repeated": stream_fixture(rid) * 2,
+            }.items():
+                with self.subTest(problem=problem):
+                    stream.write_bytes(binary)
+                    with self.assertRaisesRegex(ValueError, "stream identity"):
+                        pack(stream, engine, rid, VERSION, REVISION, root / "out")
+                    self.assertFalse((root / "out").exists())
 
     def test_graphics_notices_are_complete_and_unmodified(self):
         rid = "win-x64"
@@ -98,7 +125,7 @@ class FrameBundleTest(unittest.TestCase):
             with self.subTest(problem=problem), tempfile.TemporaryDirectory() as folder, package(rid, extra=extra) as runtime:
                 root = Path(folder)
                 stream = root / "stream"
-                stream.write_bytes(b"frame helper")
+                stream.write_bytes(stream_fixture(rid))
                 engine = root / "native.nupkg"
                 engine.write_bytes(runtime.fp.getvalue())
                 with self.assertRaises(ValueError):

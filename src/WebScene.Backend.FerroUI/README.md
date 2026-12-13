@@ -316,7 +316,7 @@ To reproduce the packaging stage with a trusted package from that revision,
 run from this directory on the target platform. Use `stream.exe` on Windows.
 
 ```sh
-cargo build --locked --release --example stream
+WEBSCENE_FRAME_REVISION="$(git rev-parse HEAD)" cargo build --locked --release --example stream
 python3 -B tool/frame_bundle.py pack --package "$NUPKG" --version "$PACKAGE_VERSION" \
   --revision "$(git rev-parse HEAD)" --rid linux-x64 --stream target/release/examples/stream \
   --output target/bundles
@@ -327,8 +327,13 @@ python3 tool/check_lifetime.py --stream target/frame-install/stream
 ```
 
 The native package must declare the expected package ID, version and Git commit
-in its NuGet specification. Build the helper from that same trusted checkout.
-The packer checks native package metadata, not the helper's source provenance.
+in its NuGet specification. Build the release helper from the same clean, trusted
+checkout. Cargo embeds the target platform and revision supplied by
+`WEBSCENE_FRAME_REVISION` or, by default in GitHub Actions, `GITHUB_SHA`.
+The packer checks the label without running the binary and rejects missing,
+duplicate and mismatched labels. A debug helper or a local build without a
+revision can only be used for development. The label catches build mix-ups.
+It cannot authenticate the binary or detect uncommitted changes.
 The bundle retains the native licenses and notices, including a combined
 `native-graphics-NOTICES.txt` checked against the graphics license map when
 present. Windows x64 and macOS arm64 bundles preserve the verified adjacent

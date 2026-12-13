@@ -624,9 +624,31 @@ jobs:
       - name: Test the actual native engine and FerroUI presenter
         run: |
           cargo test --locked --all-targets -- --include-ignored --test-threads=1
-          cargo build --locked --example stream
-          python tool/check_stream.py
-          python tool/check_lifetime.py
+          python -B tool/test_frame_bundle.py
+          cargo build --locked --release --example stream
+          python - <<'PY'
+          import os, sys
+          from pathlib import Path
+          import subprocess
+          sys.path.insert(0, "tool")
+          from frame_bundle import pack, unpack
+          rid = os.environ["RID"]
+          (package,) = Path("target/candidate").glob("*.nupkg")
+          name = "stream.exe" if rid.startswith("win-") else "stream"
+          archive, identity = pack(Path("target/release/examples") / name, package, rid,
+                                   os.environ["PACKAGE_VERSION"], os.environ["GITHUB_SHA"], Path("target/bundles"))
+          root = Path("target/frame-install").resolve()
+          unpack(archive, identity["archiveSha256"], root)
+          os.environ["WEBSCENE_NATIVE_ENGINE_LIBRARY"] = str(root / Path(os.environ["WEBSCENE_NATIVE_ENGINE_LIBRARY"]).name)
+          for check in ["check_stream.py", "check_lifetime.py"]:
+              subprocess.run([sys.executable, "tool/" + check, "--stream", str(root / name)], check=True)
+          PY
+      - name: Save tested desktop transport bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: frame-runtime-${{ matrix.rid }}-${{ github.run_attempt }}
+          path: src/WebScene.Backend.FerroUI/target/bundles/*
+          if-no-files-found: error
       - name: Save captures and runtime identity
         if: always()
         uses: actions/upload-artifact@v4

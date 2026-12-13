@@ -11,7 +11,7 @@ keywords = ["ferroui", "gui", "html", "canvas", "webscene"]
 categories = ["gui", "rendering"]
 include = [
     "Cargo.toml", "Cargo.lock", "build.rs", "LICENSE", "README.md",
-    "src/**", "include/**", "examples/**", "tests/**", "tool/fetch_runtime.py",
+    "src/**", "include/**", "examples/**", "tests/**", "tool/fetch_runtime.py", "tool/frame_bundle.py",
 ]
 
 [dependencies]

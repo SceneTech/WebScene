@@ -300,3 +300,60 @@ Drain stdout continuously. The deadline is a last resort for this disposable
 process. Hosts should still close the input and reap the child promptly on Stop,
 navigation or loss of visibility. The library itself never exits the host.
 This check does not impose a memory budget or isolate untrusted scripts.
+
+### Versioned desktop transport bundles
+
+For a candidate build, dispatch **NuGet packages** on the desired revision with
+`check_frames` enabled and publishing disabled. Each desktop job verifies the
+NuGet manifest and payload, builds the release stream helper, then runs the
+interaction and lifetime checks from the extracted bundle. The
+`frame-runtime-<rid>-<attempt>` artifact contains a ZIP and a JSON receipt.
+Supported jobs build Linux x64, Windows x64, and macOS arm64. These are internal
+test artifacts. Review the engine and third-party redistribution requirements
+before publishing binaries.
+
+To reproduce the packaging stage with a trusted package from that revision,
+run from this directory on the target platform. Use `stream.exe` on Windows.
+
+```sh
+WEBSCENE_FRAME_REVISION="$(git rev-parse HEAD)" cargo build --locked --release --example stream
+python3 -B tool/frame_bundle.py pack --package "$NUPKG" --version "$PACKAGE_VERSION" \
+  --revision "$(git rev-parse HEAD)" --rid linux-x64 --stream target/release/examples/stream \
+  --output target/bundles
+python3 -B tool/frame_bundle.py unpack "$ARCHIVE" --sha256 "$ARCHIVE_SHA256" --target target/frame-install
+export WEBSCENE_NATIVE_ENGINE_LIBRARY="$PWD/target/frame-install/libwebscene_native_engine.so"
+python3 tool/check_stream.py --stream target/frame-install/stream
+python3 tool/check_lifetime.py --stream target/frame-install/stream
+```
+
+The native package must declare the expected package ID, version and Git commit
+in its NuGet specification. Build the release helper from the same clean, trusted
+checkout. Cargo embeds the target platform and revision supplied by
+`WEBSCENE_FRAME_REVISION` or, by default in GitHub Actions, `GITHUB_SHA`.
+The packer checks the label without running the binary and rejects missing,
+duplicate and mismatched labels. A debug helper or a local build without a
+revision can only be used for development. The label catches build mix-ups.
+It cannot authenticate the binary or detect uncommitted changes.
+The bundle retains the native licenses and notices, including a combined
+`native-graphics-NOTICES.txt` checked against the graphics license map when
+present. Windows x64 and macOS arm64 bundles preserve the verified adjacent
+graphics libraries when supplied. Linux x64 currently uses CPU-only packages.
+The Windows loader searches the native library directory for its dependencies
+without changing the process-wide DLL search path.
+
+For candidates containing the responsive typography changes, also run
+`cargo run --locked --example compare -- --check-viewport-fonts` against
+the extracted runtime.
+
+Obtain the archive digest from a trusted build, independently of any downloaded
+payload. The receipt also gives the SHA-256 of `frame-runtime.json` for pinning
+in a host build. Hashes check integrity. They cannot authenticate the publisher.
+The archive uses sorted names, fixed timestamps and file modes. Repacking identical
+inputs on the same Python/zlib toolchain produces identical bytes. Rebuilding the
+native SDK on a different compiler or OS can produce different inputs.
+
+For local engineering only, replace `--package` with `--development-library`
+and use an explicit `-dev.` version. This accepts a no-snapshot engine and its
+adjacent ICU data. It sets `development: true` so release hosts can reject it.
+Neither form supplies an OS sandbox. A host running user content must isolate
+the process, validate the exact bundle and bound its resources.

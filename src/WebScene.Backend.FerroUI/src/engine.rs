@@ -863,6 +863,20 @@ fn runtime_api(path: &Path) -> Result<Arc<RuntimeApi>, Error> {
         }
         return Ok(api.clone());
     }
+    // Keep dependency resolution local to this load. The candidate package
+    // can live outside the executable directory and brings its own Dawn and
+    // ANGLE libraries. Never change the process-wide DLL search path.
+    #[cfg(windows)]
+    let library: libloading::Library = {
+        use libloading::os::windows::{
+            Library, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+        };
+        let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+        unsafe { Library::load_with_flags(&path, flags) }
+            .map_err(|e| Error(e.to_string()))?
+            .into()
+    };
+    #[cfg(not(windows))]
     let library = unsafe { libloading::Library::new(&path) }.map_err(|e| Error(e.to_string()))?;
     // This export arrived after 1.0.37. Older engines can still accept the
     // corresponding animation frame input.
